@@ -40,3 +40,4 @@ npm start
 - **Lễ tân**: `letan1@senvietspa.vn` / `letan2@senvietspa.vn`
 - **Kỹ thuật viên (KTV)**: `ktv1@senvietspa.vn` .. `ktv6@senvietspa.vn`
 - **Khách hàng**: `khach@senvietspa.vn` .. `khach4@senvietspa.vn`
+Trang thai: Da dua len GitHub de nhom cung lam viec.
