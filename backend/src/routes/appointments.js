@@ -1,0 +1,291 @@
+import { Router } from 'express';
+import { db } from '../db/index.js';
+import { authenticate, requireRole } from '../middleware/auth.js';
+import {
+  buildPaymentQrData,
+  createAppointmentHold,
+  expireOverdueHolds,
+  getAvailableSlots
+} from '../services/schedulingService.js';
+import {
+  calculateRefund,
+  cancelAppointment,
+  checkInAppointment,
+  collectRemainingPayment,
+  confirmDeposit,
+  customerConfirmCompletion,
+  getAppointmentById,
+  ktvCompleteSession,
+  ktvStartSession,
+  markNoShow,
+  rescheduleAppointment
+} from '../services/appointmentService.js';
+import { getAllSettings } from '../services/settingsService.js';
+
+const router = Router();
+
+router.get('/slots', (req, res, next) => {
+  try {
+    const { serviceId, date, technicianId, ignorePast } = req.query;
+    if (!serviceId || !date) {
+      return res.status(400).json({ error: 'Thiếu tham số serviceId hoặc date' });
+    }
+    const result = getAvailableSlots({
+      serviceId,
+      date,
+      technicianId: technicianId || null,
+      ignorePast: ignorePast === 'true'
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/technicians', (_req, res) => {
+  const list = db
+    .prepare(`SELECT id, full_name, specialty, avatar_color FROM users WHERE role = 'TECHNICIAN' AND is_active = 1 ORDER BY id`)
+    .all();
+  res.json({ technicians: list });
+});
+
+router.get('/', authenticate, (req, res) => {
+  expireOverdueHolds();
+  const { status, date, search } = req.query;
+
+  let sql = `
+    SELECT a.*,
+           s.name AS service_name, s.code AS service_code, s.duration_minutes, s.category AS service_category,
+           c.full_name AS customer_name, c.phone AS customer_phone, c.email AS customer_email,
+           t.full_name AS technician_name,
+           r.name AS room_name, r.code AS room_code,
+           (SELECT id FROM reviews rv WHERE rv.appointment_id = a.id LIMIT 1) AS review_id
+    FROM appointments a
+    JOIN services s ON s.id = a.service_id
+    JOIN users c ON c.id = a.customer_id
+    JOIN users t ON t.id = a.technician_id
+    JOIN rooms r ON r.id = a.room_id
+    WHERE 1=1
+  `;
+  const params = [];
+
+  if (req.user.role === 'CUSTOMER') {
+    sql += ' AND a.customer_id = ?';
+    params.push(req.user.id);
+  } else if (req.user.role === 'TECHNICIAN') {
+    sql += ' AND a.technician_id = ?';
+    params.push(req.user.id);
+  }
+
+  if (status && status !== 'ALL') {
+    sql += ' AND a.status = ?';
+    params.push(status);
+  }
+  if (date) {
+    sql += ' AND a.appointment_date = ?';
+    params.push(date);
+  }
+  if (search?.trim()) {
+    sql += ' AND (a.booking_code LIKE ? OR c.full_name LIKE ? OR c.phone LIKE ? OR s.name LIKE ?)';
+    const like = `%${search.trim()}%`;
+    params.push(like, like, like, like);
+  }
+
+  sql += ' ORDER BY a.appointment_date DESC, a.start_minute DESC, a.id DESC';
+  const rows = db.prepare(sql).all(...params);
+  res.json({ appointments: rows });
+});
+
+router.get('/:id', authenticate, async (req, res) => {
+  expireOverdueHolds();
+  const appt = getAppointmentById(req.params.id);
+  if (!appt) {
+    return res.status(404).json({ error: 'Không tìm thấy lịch hẹn' });
+  }
+  if (req.user.role === 'CUSTOMER' && appt.customer_id !== req.user.id) {
+    return res.status(403).json({ error: 'Bạn không có quyền xem lịch hẹn này' });
+  }
+  if (req.user.role === 'TECHNICIAN' && appt.technician_id !== req.user.id) {
+    return res.status(403).json({ error: 'Bạn chỉ được xem lịch hẹn được phân công' });
+  }
+
+  const payments = db
+    .prepare(
+      `SELECT p.*, u.full_name AS confirmed_by_name
+       FROM payments p
+       LEFT JOIN users u ON u.id = p.confirmed_by
+       WHERE p.appointment_id = ?
+       ORDER BY p.created_at ASC`
+    )
+    .all(appt.id);
+
+  const review = db.prepare('SELECT * FROM reviews WHERE appointment_id = ?').get(appt.id);
+  const complaint = db.prepare('SELECT id, ticket_code, status FROM complaints WHERE appointment_id = ?').get(appt.id);
+  const qrData =
+    appt.deposit_required > 0 && appt.status === 'HOLD'
+      ? await buildPaymentQrData({ bookingCode: appt.booking_code, amount: appt.deposit_required })
+      : null;
+
+  const refundPreview = ['HOLD', 'CONFIRMED', 'CHECKED_IN'].includes(appt.status)
+    ? calculateRefund(appt)
+    : null;
+
+  const settings = getAllSettings();
+  const reviewWindowDays = settings.review_window_days ?? 14;
+  let canReview = false;
+  if (
+    req.user.role === 'CUSTOMER' &&
+    !review &&
+    ['COMPLETED', 'CUSTOMER_CONFIRMED', 'PAID'].includes(appt.status)
+  ) {
+    const refDate = appt.completed_at ? new Date(appt.completed_at.replace(' ', 'T')) : new Date();
+    const diffDays = (Date.now() - refDate.getTime()) / (1000 * 3600 * 24);
+    canReview = diffDays <= reviewWindowDays;
+  }
+
+  res.json({
+    appointment: {
+      ...appt,
+      health_declaration: JSON.parse(appt.health_declaration_json || '{}')
+    },
+    payments,
+    review,
+    complaint,
+    qrData,
+    refundPreview,
+    canReview
+  });
+});
+
+router.post('/', authenticate, async (req, res, next) => {
+  try {
+    const result = await createAppointmentHold(req.body || {}, req.user);
+    res.status(201).json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/:id/confirm-deposit', authenticate, requireRole('RECEPTIONIST', 'ADMIN'), (req, res, next) => {
+  try {
+    const appointment = confirmDeposit(req.params.id, req.user, req.body || {});
+    res.json({ appointment });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Phase 2 Demo helper: simulates automatic bank webhook confirmation
+router.post('/:id/simulate-bank-confirm', authenticate, (req, res, next) => {
+  try {
+    const existing = getAppointmentById(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Không tìm thấy lịch hẹn' });
+    if (req.user.role === 'CUSTOMER' && existing.customer_id !== req.user.id) {
+      return res.status(403).json({ error: 'Không có quyền xác nhận lịch hẹn này' });
+    }
+    const appointment = confirmDeposit(req.params.id, req.user, {
+      method: 'BANK_AUTO_PHASE2',
+      note: 'Xác nhận cọc tự động từ cổng ngân hàng (Phase 2)'
+    });
+    res.json({ appointment });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/:id/reschedule', authenticate, (req, res, next) => {
+  try {
+    const appointment = rescheduleAppointment(req.params.id, req.body || {}, req.user);
+    res.json({ appointment });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/:id/cancel', authenticate, (req, res, next) => {
+  try {
+    const { reason, nowOverride } = req.body || {};
+    const result = cancelAppointment(req.params.id, reason, req.user, {
+      nowOverride: nowOverride ? new Date(nowOverride) : null
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/:id/check-in', authenticate, requireRole('RECEPTIONIST', 'ADMIN'), (req, res, next) => {
+  try {
+    const appointment = checkInAppointment(req.params.id, req.user);
+    res.json({ appointment });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/:id/no-show', authenticate, requireRole('RECEPTIONIST', 'ADMIN'), (req, res, next) => {
+  try {
+    const appointment = markNoShow(req.params.id, req.user);
+    res.json({ appointment });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/:id/start', authenticate, requireRole('TECHNICIAN', 'ADMIN'), (req, res, next) => {
+  try {
+    const appointment = ktvStartSession(req.params.id, req.body || {}, req.user);
+    res.json({ appointment });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/:id/safety-reject', authenticate, requireRole('TECHNICIAN', 'ADMIN'), (req, res, next) => {
+  try {
+    const existing = getAppointmentById(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Không tìm thấy lịch hẹn' });
+    if (req.user.role === 'TECHNICIAN' && existing.technician_id !== req.user.id) {
+      return res.status(403).json({ error: 'Lịch hẹn này không thuộc phân công của bạn' });
+    }
+    const { reason } = req.body || {};
+    const result = cancelAppointment(
+      req.params.id,
+      reason || 'KTV từ chối thực hiện vì chống chỉ định an toàn (BR-06)',
+      req.user,
+      { safetyRejection: true }
+    );
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/:id/complete', authenticate, requireRole('TECHNICIAN', 'ADMIN'), (req, res, next) => {
+  try {
+    const appointment = ktvCompleteSession(req.params.id, req.body || {}, req.user);
+    res.json({ appointment });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/:id/customer-confirm', authenticate, (req, res, next) => {
+  try {
+    const appointment = customerConfirmCompletion(req.params.id, req.user);
+    res.json({ appointment });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/:id/collect-payment', authenticate, requireRole('RECEPTIONIST', 'ADMIN'), (req, res, next) => {
+  try {
+    const appointment = collectRemainingPayment(req.params.id, req.body || {}, req.user);
+    res.json({ appointment });
+  } catch (err) {
+    next(err);
+  }
+});
+
+export default router;

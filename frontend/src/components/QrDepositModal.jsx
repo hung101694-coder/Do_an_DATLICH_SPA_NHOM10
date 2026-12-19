@@ -1,0 +1,133 @@
+import React, { useEffect, useState } from 'react';
+import { Clock, Copy, CheckCircle, X, Zap } from 'lucide-react';
+import { apiFetch } from '../lib/api.js';
+import { formatVnd } from '../lib/format.js';
+import { useToast } from '../context/ToastContext.jsx';
+
+export default function QrDepositModal({ appointment, qrData, onClose, onConfirmed }) {
+  const { showToast } = useToast();
+  const [secondsLeft, setSecondsLeft] = useState(900);
+  const [confirming, setConfirming] = useState(false);
+
+  useEffect(() => {
+    if (!appointment?.hold_expires_at) return;
+    const target = new Date(appointment.hold_expires_at.replace(' ', 'T')).getTime();
+    const tick = () => {
+      const diff = Math.max(0, Math.floor((target - Date.now()) / 1000));
+      setSecondsLeft(diff);
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [appointment?.hold_expires_at]);
+
+  if (!appointment || !qrData) return null;
+
+  const mins = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
+  const secs = String(secondsLeft % 60).padStart(2, '0');
+
+  const copyText = (text, label) => {
+    navigator.clipboard?.writeText(text);
+    showToast(`Đã sao chép ${label}: ${text}`, 'success');
+  };
+
+  async function handleSimulateBankConfirm() {
+    setConfirming(true);
+    try {
+      const res = await apiFetch(`/appointments/${appointment.id}/simulate-bank-confirm`, {
+        method: 'POST'
+      });
+      showToast('Hệ thống đã xác nhận thanh toán cọc thành công!', 'success');
+      onConfirmed?.(res.appointment);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setConfirming(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="bg-[#FAF6F0] border border-[#E6DCCD] rounded-2xl max-w-md w-full p-6 shadow-2xl relative max-h-[92vh] overflow-y-auto">
+        <button
+          onClick={onClose}
+          className="absolute top-4 right-4 text-stone-500 hover:text-stone-800 p-1"
+          aria-label="Đóng"
+        >
+          <X className="w-5 h-5" />
+        </button>
+
+        <div className="text-center mb-4">
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full bg-amber-100 text-amber-800 border border-amber-300 mb-2">
+            <Clock className="w-3.5 h-3.5" />
+            Giữ chỗ còn: {mins}:{secs}
+          </span>
+          <h3 className="text-xl font-bold text-[#1B4332]">Thanh toán cọc giữ chỗ</h3>
+          <p className="text-xs text-[#4F5952] mt-1">
+            Mã lịch hẹn: <strong className="text-[#1B4332]">{appointment.booking_code}</strong>
+          </p>
+        </div>
+
+        <div className="bg-white rounded-xl p-4 border border-[#E6DCCD] flex flex-col items-center">
+          <img
+            src={qrData.localQrDataUrl}
+            alt="Mã QR chuyển khoản Sen Việt Spa"
+            className="w-48 h-48 rounded-lg border border-stone-200"
+          />
+          <p className="text-xs text-stone-500 mt-2 text-center">
+            Quét mã VietQR ({qrData.bankId} — {qrData.accountNo}) hoặc chuyển khoản đúng nội dung bên dưới
+          </p>
+        </div>
+
+        <div className="mt-4 space-y-2 text-sm bg-white rounded-xl p-4 border border-[#E6DCCD]">
+          <div className="flex justify-between">
+            <span className="text-[#4F5952]">Tổng giá dịch vụ:</span>
+            <span className="font-medium">{formatVnd(appointment.total_amount)}</span>
+          </div>
+          <div className="flex justify-between text-base font-bold text-[#1B4332]">
+            <span>Số tiền cần chuyển ngay:</span>
+            <span>{formatVnd(qrData.amount)}</span>
+          </div>
+          <div className="flex justify-between text-xs text-[#4F5952]">
+            <span>Phần còn lại thu tại quầy sau buổi làm:</span>
+            <span>{formatVnd(Math.max(0, appointment.total_amount - qrData.amount))}</span>
+          </div>
+          <hr className="border-stone-200 my-2" />
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-xs text-[#4F5952]">Nội dung chuyển khoản bắt buộc</div>
+              <div className="font-mono font-bold text-[#1B4332]">{qrData.transferContent}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => copyText(qrData.transferContent, 'nội dung CK')}
+              className="px-2.5 py-1.5 text-xs rounded-lg border border-[#E6DCCD] hover:bg-[#F3ECE1] inline-flex items-center gap-1"
+            >
+              <Copy className="w-3.5 h-3.5" /> Sao chép
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-4 flex flex-col gap-2">
+          <button
+            type="button"
+            disabled={confirming || secondsLeft === 0}
+            onClick={handleSimulateBankConfirm}
+            className="btn-gold w-full py-2.5 px-4 rounded-xl font-medium text-sm inline-flex items-center justify-center gap-2"
+          >
+            <Zap className="w-4 h-4" />
+            {confirming ? 'Đang xác nhận...' : 'Mô phỏng xác nhận cọc tự động (Phase 2 Demo)'}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-full py-2.5 px-4 rounded-xl border border-[#1B4332] text-[#1B4332] font-medium text-sm hover:bg-[#E6F0EA] inline-flex items-center justify-center gap-2"
+          >
+            <CheckCircle className="w-4 h-4" />
+            Tôi đã chuyển khoản — Chờ lễ tân đối chiếu
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

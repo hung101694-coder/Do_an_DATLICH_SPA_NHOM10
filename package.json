@@ -1,0 +1,15 @@
+{
+  "name": "senviet-spa-system",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Hệ thống tư vấn và đặt lịch Sen Việt Spa tích hợp đánh giá tư vấn dịch vụ tự động (Nhóm 10)",
+  "scripts": {
+    "install:all": "npm --prefix backend install && npm --prefix frontend install",
+    "dev": "node scripts/dev.mjs",
+    "start": "node backend/src/server.js",
+    "build": "npm --prefix frontend run build",
+    "seed": "node backend/src/db/seed.js",
+    "seed:reset": "node backend/src/db/seed.js --reset",
+    "test:poc": "node backend/scripts/poc_test.js"
+  }
+}

@@ -1,0 +1,55 @@
+@import "tailwindcss";
+
+:root {
+  --lotus-950: #112A1F;
+  --lotus-900: #1B4332;
+  --lotus-700: #2D6A4F;
+  --lotus-500: #40916C;
+  --lotus-100: #E6F0EA;
+  --cream-50: #FAF6F0;
+  --cream-100: #F3ECE1;
+  --cream-200: #E6DCCD;
+  --gold-500: #C59B5F;
+  --gold-600: #A87E43;
+  --ink-900: #1F2421;
+  --ink-600: #4F5952;
+}
+
+body {
+  font-family: 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
+  background-color: var(--cream-50);
+  color: var(--ink-900);
+}
+
+h1, h2, h3, .font-serif-display {
+  font-family: 'Lora', Georgia, serif;
+}
+
+.lotus-card {
+  background-color: #FFFFFF;
+  border: 1px solid #E8DFD1;
+  border-radius: 1rem;
+  box-shadow: 0 2px 12px -4px rgba(27, 67, 50, 0.06);
+}
+
+.btn-primary {
+  background-color: var(--lotus-900);
+  color: #FAF6F0;
+  transition: all 0.2s ease;
+}
+.btn-primary:hover:not(:disabled) {
+  background-color: var(--lotus-700);
+}
+.btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn-gold {
+  background-color: var(--gold-500);
+  color: #FFFFFF;
+  transition: all 0.2s ease;
+}
+.btn-gold:hover:not(:disabled) {
+  background-color: var(--gold-600);
+}
