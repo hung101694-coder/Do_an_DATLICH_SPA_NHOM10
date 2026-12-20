@@ -282,7 +282,7 @@ export default function CustomerPortalPage() {
                 <LifecycleStepper status={a.status} />
                 {a.status === 'HOLD' && a.deposit_reported_at && (
                   <div className="text-xs p-2.5 rounded-lg bg-sky-50 border border-sky-200 text-sky-900">
-                    Bạn đã báo chuyển khoản lúc <strong>{a.deposit_reported_at}</strong>. Hệ thống đã tạm dừng tự hủy 15 phút để lễ tân đối chiếu sao kê — trạng thái sẽ tự động chuyển sang <strong>Đã xác nhận</strong> sau khi duyệt xong.
+                    Bạn đã báo chuyển khoản lúc <strong>{a.deposit_reported_at}</strong>. Lịch được giữ đến <strong>{a.hold_expires_at?.slice(11, 16)}</strong> để lễ tân đối chiếu sao kê. Nếu quá giờ này mà chưa được xác nhận, lịch sẽ tự hủy — vui lòng liên hệ lễ tân.
                   </div>
                 )}
                 {a.ktv_rejected_or_swapped && (

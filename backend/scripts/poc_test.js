@@ -1,13 +1,16 @@
+
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 // Isolate test database BEFORE importing app/db modules
+process.env.NODE_ENV = 'test';
 const tmpDb = path.join(os.tmpdir(), `senviet-poc-${Date.now()}.db`);
 process.env.DB_PATH = tmpDb;
 // JWT_SECRET bắt buộc (>= 32 ký tự); khóa này chỉ dùng cho bài test
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'poc-test-secret-' + 'x'.repeat(32);
+
 
 const { db } = await import('../src/db/index.js');
 const { ensureSeeded } = await import('../src/db/seed.js');
@@ -204,7 +207,41 @@ async function runTests() {
   });
   assert.equal(c1.data.refundInfo.refundAmount, 0);
   console.log('[PASS] BR-01 & BR-03: Cọc 240.000đ/560.000đ; hủy trước 30h/5h/1h hoàn đúng 240.000đ / 120.000đ / 0đ.');
+  // Kiểm tra bảo mật: ngoài môi trường test phải bỏ qua nowOverride
+  const a4 = await create800(900); // 15:00 trên brDate (cách hiện tại ~5 ngày)
+  const prevNodeEnv = process.env.NODE_ENV;
+  try {
+    process.env.NODE_ENV = 'production';
+    const cSpoof = await api(`/appointments/${a4.id}/cancel`, {
+      method: 'POST',
+      token: cust1Token,
+      body: { nowOverride: new Date(apptTimeMs(a4) - 1 * 3600 * 1000).toISOString() }
+    });
+    assert.equal(cSpoof.status, 200);
+    assert.equal(
+      cSpoof.data.refundInfo.refundAmount,
+      240000,
+      'Ngoài môi trường test, phải bỏ qua nowOverride và tính theo giờ thật'
+    );
+  } finally {
+    process.env.NODE_ENV = prevNodeEnv;
+  }
+  console.log('[PASS] Bảo mật /cancel: bỏ qua nowOverride khi NODE_ENV khác test.');
+    // A4: KTV và khách khác không được hủy / đổi giờ / xác nhận hoàn thành thay người khác
+  const a5 = await create800(1020); // 17:00 trên brDate
+  const post = (path, token, body = {}) => api(path, { method: 'POST', token, body });
 
+  assert.equal((await post(`/appointments/${a5.id}/cancel`, ktv1Token, { reason: 'thử' })).status, 403);
+  assert.equal(
+    (await post(`/appointments/${a5.id}/reschedule`, ktv1Token, { date: futureDateStr(30), startMinute: 540 })).status,
+    403
+  );
+  assert.equal((await post(`/appointments/${a5.id}/customer-confirm`, ktv1Token)).status, 403);
+  assert.equal((await post(`/appointments/${a5.id}/cancel`, cust2Token, { reason: 'thử' })).status, 403);
+  assert.equal(db.prepare('SELECT status FROM appointments WHERE id = ?').get(a5.id).status, 'CONFIRMED');
+
+  assert.equal((await post(`/appointments/${a5.id}/cancel`, recToken, { reason: 'Lễ tân hủy theo yêu cầu khách' })).status, 200);
+  console.log('[PASS] Phân quyền lịch hẹn: KTV và khách khác bị chặn (403), lễ tân hủy được.');
   // -------------------------------------------------------------------------
   // FR-13 & NFR-02: RBAC checks
   // -------------------------------------------------------------------------
@@ -343,7 +380,22 @@ async function runTests() {
   });
   assert.equal(diffTechRes.status, 200);
   console.log('[PASS] Phase 2 (BR-09 & BR-10): Chặn đặt buổi gói khi chưa đóng đợt 2; chặn chỉ định lại KTV gốc kiểm tra khiếu nại.');
-
+    // Báo chuyển khoản chỉ gia hạn có giới hạn, không giữ chỗ vô thời hạn
+  const rpHold = await api('/appointments', {
+    method: 'POST',
+    token: cust1Token,
+    body: { serviceId: 1, date: futureDateStr(40), startMinute: 540, healthDeclaration: { skinType: 'oily', consentGiven: true } }
+  });
+  assert.equal(rpHold.status, 201);
+  const rpId = rpHold.data.appointment.id;
+  const rp = await api(`/appointments/${rpId}/report-deposit`, { method: 'POST', token: cust1Token });
+  assert.equal(rp.status, 200);
+  assert.ok(rp.data.appointment.deposit_reported_at);
+  assert.ok(rp.data.appointment.hold_expires_at, 'Sau khi báo chuyển khoản, giữ chỗ vẫn phải có hạn');
+  db.prepare(`UPDATE appointments SET hold_expires_at = datetime('now','localtime','-1 minute') WHERE id = ?`).run(rpId);
+  expireOverdueHolds();
+  assert.equal(db.prepare('SELECT status FROM appointments WHERE id = ?').get(rpId).status, 'EXPIRED');
+  console.log('[PASS] Báo chuyển khoản: gia hạn có giới hạn, quá hạn vẫn tự hết hạn.');
   console.log('\n🎉 TẤT CẢ CÁC BÀI KIỂM THỬ POC & NGHIỆP VỤ ĐỀU ĐẠT 100%!');
 }
 

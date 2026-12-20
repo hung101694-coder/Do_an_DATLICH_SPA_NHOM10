@@ -8,6 +8,7 @@ import {
   minutesToTime,
   timeToMinutes
 } from './schedulingService.js';
+const REPORT_EXTENSION_MINUTES = 1;
 
 /**
  * BR-03: Calculate exact refund based on hours remaining before appointment start.
@@ -177,11 +178,11 @@ export function reportDepositTransfer(id, actor) {
 
     db.prepare(`
       UPDATE appointments
-      SET deposit_reported_at = datetime('now', 'localtime'),
-          hold_expires_at = NULL,
+            SET deposit_reported_at = datetime('now', 'localtime'),
+          hold_expires_at = MAX(COALESCE(hold_expires_at, ''), datetime('now', 'localtime', ?)),
           updated_at = datetime('now', 'localtime')
       WHERE id = ? AND status = 'HOLD'
-    `).run(appt.id);
+    `).run(`+${REPORT_EXTENSION_MINUTES} minutes`, appt.id);
 
     logAudit({
       actor,
@@ -190,7 +191,8 @@ export function reportDepositTransfer(id, actor) {
       entityId: appt.booking_code,
       detail: { depositRequired: appt.deposit_required }
     });
-
+    const updated = getAppointmentById(appt.id);
+    const holdUntil = updated.hold_expires_at ? updated.hold_expires_at.slice(11, 16) : '';
     createNotification({
       channel: 'INTERNAL',
       recipientRole: 'RECEPTIONIST',
@@ -200,7 +202,7 @@ export function reportDepositTransfer(id, actor) {
       pushTelegram: true
     });
 
-    return getAppointmentById(appt.id);
+    return updated;
   });
 }
 
@@ -223,6 +225,11 @@ export function rescheduleAppointment(id, { date, startMinute, technicianId = nu
     }
     if (actor.role === 'CUSTOMER' && appt.customer_id !== actor.id) {
       const err = new Error('Bạn không có quyền đổi lịch hẹn này');
+      err.status = 403;
+      throw err;
+    }
+        if (actor.role === 'TECHNICIAN') {
+      const err = new Error('Kỹ thuật viên không được đổi giờ lịch hẹn');
       err.status = 403;
       throw err;
     }
@@ -339,6 +346,12 @@ export function cancelAppointment(id, reason, actor, { safetyRejection = false, 
       err.status = 403;
       throw err;
     }
+        // KTV chỉ được "hủy" qua luồng từ chối an toàn (BR-06) và chỉ với lịch của mình
+    if (actor.role === 'TECHNICIAN' && (!safetyRejection || appt.technician_id !== actor.id)) {
+      const err = new Error('Kỹ thuật viên chỉ được từ chối lịch được phân công vì lý do an toàn');
+      err.status = 403;
+      throw err;
+    }
 
     let refundInfo;
     if (safetyRejection) {
@@ -348,7 +361,13 @@ export function cancelAppointment(id, reason, actor, { safetyRejection = false, 
         refundRateLabel: 'KTV xác định không phù hợp trước buổi làm: hoàn 100% cọc (BR-06)'
       };
     } else {
-      refundInfo = calculateRefund(appt, nowOverride || new Date());
+      const effectiveNow =
+        process.env.NODE_ENV === 'test' &&
+        nowOverride instanceof Date &&
+        !Number.isNaN(nowOverride.getTime())
+          ? nowOverride
+          : new Date();
+      refundInfo = calculateRefund(appt, effectiveNow);
     }
 
     db.prepare(`
@@ -567,6 +586,11 @@ export function customerConfirmCompletion(id, actor) {
     }
     if (actor.role === 'CUSTOMER' && appt.customer_id !== actor.id) {
       const err = new Error('Bạn không có quyền xác nhận lịch hẹn này');
+      err.status = 403;
+      throw err;
+    }
+        if (!['CUSTOMER', 'ADMIN'].includes(actor.role)) {
+      const err = new Error('Chỉ khách hàng (hoặc quản trị viên) mới được xác nhận hoàn thành');
       err.status = 403;
       throw err;
     }

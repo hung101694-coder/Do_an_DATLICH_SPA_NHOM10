@@ -160,6 +160,7 @@ CREATE TABLE IF NOT EXISTS appointments (
   remaining_amount INTEGER NOT NULL DEFAULT 0,
   refund_amount INTEGER NOT NULL DEFAULT 0,
   payment_mode TEXT NOT NULL DEFAULT 'COUNTER' CHECK (payment_mode IN ('COUNTER', 'DEPOSIT_30', 'PREPAY_100', 'PACKAGE', 'WARRANTY')),
+  deposit_reported_at TEXT,
   hold_expires_at TEXT,
   health_declaration_json TEXT NOT NULL DEFAULT '{}',
   ktv_safety_confirmed INTEGER NOT NULL DEFAULT 0,
