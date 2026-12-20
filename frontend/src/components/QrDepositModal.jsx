@@ -1,13 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Clock, Copy, CheckCircle, X, Zap } from 'lucide-react';
-import { apiFetch } from '../lib/api.js';
+import { Clock, Copy, CheckCircle, X } from 'lucide-react';
 import { formatVnd } from '../lib/format.js';
 import { useToast } from '../context/ToastContext.jsx';
 
-export default function QrDepositModal({ appointment, qrData, onClose, onConfirmed }) {
+export default function QrDepositModal({ appointment, qrData, onClose }) {
   const { showToast } = useToast();
   const [secondsLeft, setSecondsLeft] = useState(900);
-  const [confirming, setConfirming] = useState(false);
 
   useEffect(() => {
     if (!appointment?.hold_expires_at) return;
@@ -30,21 +28,6 @@ export default function QrDepositModal({ appointment, qrData, onClose, onConfirm
     navigator.clipboard?.writeText(text);
     showToast(`Đã sao chép ${label}: ${text}`, 'success');
   };
-
-  async function handleSimulateBankConfirm() {
-    setConfirming(true);
-    try {
-      const res = await apiFetch(`/appointments/${appointment.id}/simulate-bank-confirm`, {
-        method: 'POST'
-      });
-      showToast('Hệ thống đã xác nhận thanh toán cọc thành công!', 'success');
-      onConfirmed?.(res.appointment);
-    } catch (err) {
-      showToast(err.message, 'error');
-    } finally {
-      setConfirming(false);
-    }
-  }
 
   return (
     <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
@@ -111,21 +94,15 @@ export default function QrDepositModal({ appointment, qrData, onClose, onConfirm
         <div className="mt-4 flex flex-col gap-2">
           <button
             type="button"
-            disabled={confirming || secondsLeft === 0}
-            onClick={handleSimulateBankConfirm}
-            className="btn-gold w-full py-2.5 px-4 rounded-xl font-medium text-sm inline-flex items-center justify-center gap-2"
-          >
-            <Zap className="w-4 h-4" />
-            {confirming ? 'Đang xác nhận...' : 'Mô phỏng xác nhận cọc tự động (Phase 2 Demo)'}
-          </button>
-          <button
-            type="button"
             onClick={onClose}
             className="w-full py-2.5 px-4 rounded-xl border border-[#1B4332] text-[#1B4332] font-medium text-sm hover:bg-[#E6F0EA] inline-flex items-center justify-center gap-2"
           >
             <CheckCircle className="w-4 h-4" />
             Tôi đã chuyển khoản — Chờ lễ tân đối chiếu
           </button>
+          <p className="text-xs text-center text-[#4F5952]">
+            Sau khi chuyển khoản, lễ tân sẽ đối chiếu và xác nhận lịch hẹn cho bạn.
+          </p>
         </div>
       </div>
     </div>

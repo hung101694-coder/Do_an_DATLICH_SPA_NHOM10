@@ -314,10 +314,22 @@ export function cancelAppointment(id, reason, actor, { safetyRejection = false, 
     }
 
     if (refundInfo.refundAmount > 0) {
+      const demoDeposit = db
+        .prepare(
+          `SELECT 1 FROM payments
+           WHERE appointment_id = ?
+             AND type IN ('DEPOSIT', 'PREPAY')
+             AND status = 'CONFIRMED'
+             AND method = 'BANK_AUTO_PHASE2'
+           LIMIT 1`
+        )
+        .get(appt.id);
+      const refundMethod = demoDeposit ? 'BANK_AUTO_PHASE2' : 'BANK_TRANSFER';
+
       db.prepare(`
         INSERT INTO payments (appointment_id, type, amount, method, reference_code, status, confirmed_by, confirmed_at, note)
-        VALUES (?, 'REFUND', ?, 'BANK_TRANSFER', ?, 'CONFIRMED', ?, datetime('now', 'localtime'), ?)
-      `).run(appt.id, refundInfo.refundAmount, appt.booking_code, actor.id, refundInfo.refundRateLabel);
+        VALUES (?, 'REFUND', ?, ?, ?, 'CONFIRMED', ?, datetime('now', 'localtime'), ?)
+      `).run(appt.id, refundInfo.refundAmount, refundMethod, appt.booking_code, actor.id, refundInfo.refundRateLabel);
     }
 
     logAudit({

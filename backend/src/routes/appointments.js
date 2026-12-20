@@ -168,7 +168,11 @@ router.post('/', authenticate, async (req, res, next) => {
 
 router.post('/:id/confirm-deposit', authenticate, requireRole('RECEPTIONIST', 'ADMIN'), (req, res, next) => {
   try {
-    const appointment = confirmDeposit(req.params.id, req.user, req.body || {});
+    const body = req.body || {};
+    if (String(body.method || '').trim().toUpperCase() === 'BANK_AUTO_PHASE2') {
+      return res.status(400).json({ error: 'Phương thức thanh toán không hợp lệ' });
+    }
+    const appointment = confirmDeposit(req.params.id, req.user, body);
     res.json({ appointment });
   } catch (err) {
     next(err);
@@ -176,16 +180,29 @@ router.post('/:id/confirm-deposit', authenticate, requireRole('RECEPTIONIST', 'A
 });
 
 // Phase 2 Demo helper: simulates automatic bank webhook confirmation
+// Phase 2 Demo helper: simulates automatic bank webhook confirmation
 router.post('/:id/simulate-bank-confirm', authenticate, (req, res, next) => {
   try {
-    const existing = getAppointmentById(req.params.id);
-    if (!existing) return res.status(404).json({ error: 'Không tìm thấy lịch hẹn' });
-    if (req.user.role === 'CUSTOMER' && existing.customer_id !== req.user.id) {
-      return res.status(403).json({ error: 'Không có quyền xác nhận lịch hẹn này' });
+    if (String(process.env.DEMO_MODE || '').trim().toLowerCase() !== 'true') {
+      return res.status(403).json({
+        error: 'Chức năng mô phỏng xác nhận cọc đã tắt (chỉ hoạt động khi DEMO_MODE=true)'
+      });
     }
+
+    if (!['RECEPTIONIST', 'ADMIN'].includes(req.user.role)) {
+      return res.status(403).json({
+        error: 'Chỉ lễ tân hoặc quản trị viên mới được phép xác nhận cọc mô phỏng'
+      });
+    }
+
+    const existing = getAppointmentById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Không tìm thấy lịch hẹn' });
+    }
+
     const appointment = confirmDeposit(req.params.id, req.user, {
       method: 'BANK_AUTO_PHASE2',
-      note: 'Xác nhận cọc tự động từ cổng ngân hàng (Phase 2)'
+      note: 'Xác nhận cọc tự động từ cổng ngân hàng (DEMO - Phase 2)'
     });
     res.json({ appointment });
   } catch (err) {
@@ -281,7 +298,11 @@ router.post('/:id/customer-confirm', authenticate, (req, res, next) => {
 
 router.post('/:id/collect-payment', authenticate, requireRole('RECEPTIONIST', 'ADMIN'), (req, res, next) => {
   try {
-    const appointment = collectRemainingPayment(req.params.id, req.body || {}, req.user);
+    const body = req.body || {};
+    if (String(body.method || '').trim().toUpperCase() === 'BANK_AUTO_PHASE2') {
+      return res.status(400).json({ error: 'Phương thức thanh toán không hợp lệ' });
+    }
+    const appointment = collectRemainingPayment(req.params.id, body, req.user);
     res.json({ appointment });
   } catch (err) {
     next(err);
