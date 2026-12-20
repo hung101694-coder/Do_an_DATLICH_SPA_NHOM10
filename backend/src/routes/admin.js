@@ -41,10 +41,13 @@ router.get('/dashboard', (_req, res) => {
   const holdCount = db.prepare(`SELECT COUNT(*) AS cnt FROM appointments WHERE status = 'HOLD'`).get().cnt;
 
   const grossInflow = db
-    .prepare(`SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE status = 'CONFIRMED' AND type != 'REFUND'`)
-    .get().total;
-  const totalRefunded = db
-    .prepare(`SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE status = 'CONFIRMED' AND type = 'REFUND'`)
+    .prepare(
+      `SELECT COALESCE(SUM(amount), 0) AS total
+       FROM payments
+       WHERE status = 'CONFIRMED'
+         AND type != 'REFUND'
+         AND COALESCE(method, '') != 'BANK_AUTO_PHASE2'`
+    )
     .get().total;
 
   const avgRatingRow = db
@@ -64,6 +67,7 @@ router.get('/dashboard', (_req, res) => {
               SUM(CASE WHEN type != 'REFUND' THEN amount ELSE -amount END) AS net_revenue
        FROM payments
        WHERE status = 'CONFIRMED'
+         AND COALESCE(method, '') != 'BANK_AUTO_PHASE2'
        GROUP BY substr(created_at, 1, 10)
        ORDER BY date ASC
        LIMIT 14`
@@ -95,6 +99,15 @@ router.get('/dashboard', (_req, res) => {
        ORDER BY total_sessions DESC`
     )
     .all();
+  const totalRefunded = db
+    .prepare(
+      `SELECT COALESCE(SUM(amount), 0) AS total
+       FROM payments
+       WHERE status = 'CONFIRMED'
+         AND type = 'REFUND'
+         AND COALESCE(method, '') != 'BANK_AUTO_PHASE2'`
+    )
+    .get().total;
 
   const lowReviews = db
     .prepare(
