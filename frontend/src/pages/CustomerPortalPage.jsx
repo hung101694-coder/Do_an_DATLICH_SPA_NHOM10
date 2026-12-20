@@ -51,6 +51,15 @@ export default function CustomerPortalPage() {
   useEffect(() => {
     loadAll();
   }, []);
+  const hasPendingReport = appointments.some((a) => a.status === 'HOLD' && a.deposit_reported_at);
+
+  useEffect(() => {
+    if (!hasPendingReport) return;
+    const id = setInterval(() => {
+      apiFetch('/appointments').then((d) => setAppointments(d.appointments || [])).catch(() => {});
+    }, 15000);
+    return () => clearInterval(id);
+  }, [hasPendingReport]);
 
   async function openQr(appt) {
     try {
@@ -238,10 +247,12 @@ export default function CustomerPortalPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-xs font-bold text-[#A87E43]">{a.booking_code}</span>
                       <StatusBadge status={a.status} />
-                      {a.appointment_type !== 'STANDARD' && (
-                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200">
-                          {a.appointment_type === 'PACKAGE_SESSION' ? 'Buổi từ Gói liệu trình' : 'Lịch Bảo hành (0đ)'}
+                      {a.status === 'HOLD' && a.deposit_reported_at ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-300">
+                          <CheckCircle2 className="w-3.5 h-3.5" /> Đã báo CK — Chờ lễ tân đối chiếu
                         </span>
+                      ) : (
+                        <StatusBadge status={a.status} />
                       )}
                     </div>
                     <h3 className="text-lg font-bold text-[#1B4332] mt-1">{a.service_name}</h3>
@@ -269,7 +280,11 @@ export default function CustomerPortalPage() {
                 </div>
 
                 <LifecycleStepper status={a.status} />
-
+                {a.status === 'HOLD' && a.deposit_reported_at && (
+                  <div className="text-xs p-2.5 rounded-lg bg-sky-50 border border-sky-200 text-sky-900">
+                    Bạn đã báo chuyển khoản lúc <strong>{a.deposit_reported_at}</strong>. Hệ thống đã tạm dừng tự hủy 15 phút để lễ tân đối chiếu sao kê — trạng thái sẽ tự động chuyển sang <strong>Đã xác nhận</strong> sau khi duyệt xong.
+                  </div>
+                )}
                 {a.ktv_rejected_or_swapped && (
                   <div className="text-xs p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900">
                     {a.ktv_rejected_or_swapped}
@@ -279,7 +294,7 @@ export default function CustomerPortalPage() {
                 <div className="flex flex-wrap gap-2 pt-2 border-t border-stone-100">
                   {a.status === 'HOLD' && a.deposit_required > 0 && (
                     <button onClick={() => openQr(a)} className="btn-gold px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5">
-                      <QrCode className="w-3.5 h-3.5" /> Mở mã QR thanh toán cọc
+                      <QrCode className="w-3.5 h-3.5" /> {a.deposit_reported_at ? 'Xem lại mã QR / Thông tin CK' : 'Mở mã QR thanh toán cọc'}
                     </button>
                   )}
                   {['HOLD', 'CONFIRMED'].includes(a.status) && (
@@ -489,7 +504,7 @@ export default function CustomerPortalPage() {
           appointment={qrModal.appointment}
           qrData={qrModal.qrData}
           onClose={() => setQrModal(null)}
-          onConfirmed={() => {
+          onReported={() => {
             setQrModal(null);
             loadAll();
           }}

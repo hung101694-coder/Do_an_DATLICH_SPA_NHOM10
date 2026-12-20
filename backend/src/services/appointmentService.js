@@ -142,6 +142,67 @@ export function confirmDeposit(id, actor, { method = 'VIETQR', note = 'Lễ tân
     return getAppointmentById(appt.id);
   });
 }
+export function reportDepositTransfer(id, actor) {
+  expireOverdueHolds();
+  return withTransaction(() => {
+    const appt = getAppointmentById(id);
+    if (!appt) {
+      const err = new Error('Không tìm thấy lịch hẹn');
+      err.status = 404;
+      throw err;
+    }
+    if (actor.role === 'CUSTOMER' && appt.customer_id !== actor.id) {
+      const err = new Error('Bạn không có quyền thao tác với lịch hẹn này');
+      err.status = 403;
+      throw err;
+    }
+    if (actor.role === 'TECHNICIAN') {
+      const err = new Error('Kỹ thuật viên không có quyền báo chuyển khoản cọc');
+      err.status = 403;
+      throw err;
+    }
+    if (appt.status !== 'HOLD') {
+      const err = new Error(`Chỉ có thể báo chuyển khoản khi lịch đang ở trạng thái Giữ chỗ (hiện tại: ${appt.status})`);
+      err.status = 400;
+      throw err;
+    }
+    if (appt.deposit_required <= 0) {
+      const err = new Error('Lịch hẹn này không yêu cầu đặt cọc');
+      err.status = 400;
+      throw err;
+    }
+    if (appt.deposit_reported_at) {
+      return appt;
+    }
+
+    db.prepare(`
+      UPDATE appointments
+      SET deposit_reported_at = datetime('now', 'localtime'),
+          hold_expires_at = NULL,
+          updated_at = datetime('now', 'localtime')
+      WHERE id = ? AND status = 'HOLD'
+    `).run(appt.id);
+
+    logAudit({
+      actor,
+      action: 'REPORT_DEPOSIT_TRANSFER',
+      entityType: 'APPOINTMENT',
+      entityId: appt.booking_code,
+      detail: { depositRequired: appt.deposit_required }
+    });
+
+    createNotification({
+      channel: 'INTERNAL',
+      recipientRole: 'RECEPTIONIST',
+      title: 'Khách báo đã chuyển khoản cọc',
+      message: `Khách ${appt.customer_name} (${appt.customer_phone}) báo đã chuyển khoản ${appt.deposit_required.toLocaleString('vi-VN')}đ cho lịch ${appt.booking_code} (${appt.service_name} ngày ${appt.appointment_date} lúc ${minutesToTime(appt.start_minute)}). Vui lòng đối chiếu sao kê và xác nhận.`,
+      bookingCode: appt.booking_code,
+      pushTelegram: true
+    });
+
+    return getAppointmentById(appt.id);
+  });
+}
 
 export function rescheduleAppointment(id, { date, startMinute, technicianId = null }, actor) {
   expireOverdueHolds();

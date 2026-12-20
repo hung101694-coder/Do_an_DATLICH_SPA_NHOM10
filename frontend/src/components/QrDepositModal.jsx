@@ -1,14 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import { Clock, Copy, CheckCircle, X } from 'lucide-react';
+import { apiFetch } from '../lib/api.js';
 import { formatVnd } from '../lib/format.js';
 import { useToast } from '../context/ToastContext.jsx';
 
-export default function QrDepositModal({ appointment, qrData, onClose }) {
+export default function QrDepositModal({ appointment, qrData, onClose, onReported }) {
   const { showToast } = useToast();
   const [secondsLeft, setSecondsLeft] = useState(900);
+  const [reporting, setReporting] = useState(false);
+
+  const isReported = Boolean(appointment?.deposit_reported_at);
 
   useEffect(() => {
-    if (!appointment?.hold_expires_at) return;
+    if (isReported || !appointment?.hold_expires_at) return;
     const target = new Date(appointment.hold_expires_at.replace(' ', 'T')).getTime();
     const tick = () => {
       const diff = Math.max(0, Math.floor((target - Date.now()) / 1000));
@@ -17,7 +21,7 @@ export default function QrDepositModal({ appointment, qrData, onClose }) {
     tick();
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
-  }, [appointment?.hold_expires_at]);
+  }, [appointment?.hold_expires_at, isReported]);
 
   if (!appointment || !qrData) return null;
 
@@ -28,6 +32,21 @@ export default function QrDepositModal({ appointment, qrData, onClose }) {
     navigator.clipboard?.writeText(text);
     showToast(`Đã sao chép ${label}: ${text}`, 'success');
   };
+
+  async function handleReportDeposit() {
+    setReporting(true);
+    try {
+      const res = await apiFetch(`/appointments/${appointment.id}/report-deposit`, {
+        method: 'POST'
+      });
+      showToast('Đã gửi thông báo chuyển khoản cho lễ tân đối chiếu!', 'success');
+      onReported?.(res.appointment);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setReporting(false);
+    }
+  }
 
   return (
     <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
@@ -41,10 +60,17 @@ export default function QrDepositModal({ appointment, qrData, onClose }) {
         </button>
 
         <div className="text-center mb-4">
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full bg-amber-100 text-amber-800 border border-amber-300 mb-2">
-            <Clock className="w-3.5 h-3.5" />
-            Giữ chỗ còn: {mins}:{secs}
-          </span>
+          {isReported ? (
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full bg-sky-100 text-sky-800 border border-sky-300 mb-2">
+              <CheckCircle className="w-3.5 h-3.5" />
+              Đã báo chuyển khoản — Chờ lễ tân đối chiếu
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full bg-amber-100 text-amber-800 border border-amber-300 mb-2">
+              <Clock className="w-3.5 h-3.5" />
+              Giữ chỗ còn: {mins}:{secs}
+            </span>
+          )}
           <h3 className="text-xl font-bold text-[#1B4332]">Thanh toán cọc giữ chỗ</h3>
           <p className="text-xs text-[#4F5952] mt-1">
             Mã lịch hẹn: <strong className="text-[#1B4332]">{appointment.booking_code}</strong>
@@ -92,17 +118,37 @@ export default function QrDepositModal({ appointment, qrData, onClose }) {
         </div>
 
         <div className="mt-4 flex flex-col gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-full py-2.5 px-4 rounded-xl border border-[#1B4332] text-[#1B4332] font-medium text-sm hover:bg-[#E6F0EA] inline-flex items-center justify-center gap-2"
-          >
-            <CheckCircle className="w-4 h-4" />
-            Tôi đã chuyển khoản — Chờ lễ tân đối chiếu
-          </button>
-          <p className="text-xs text-center text-[#4F5952]">
-            Sau khi chuyển khoản, lễ tân sẽ đối chiếu và xác nhận lịch hẹn cho bạn.
-          </p>
+          {isReported ? (
+            <>
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-full py-2.5 px-4 rounded-xl border border-[#1B4332] text-[#1B4332] font-medium text-sm hover:bg-[#E6F0EA] inline-flex items-center justify-center gap-2"
+              >
+                Đóng
+              </button>
+              <p className="text-xs text-center text-sky-800">
+                Đã ghi nhận báo chuyển khoản lúc {appointment.deposit_reported_at}. Hệ thống đã tạm dừng hủy tự động 15 phút để lễ tân đối chiếu.
+              </p>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={reporting || secondsLeft === 0}
+                onClick={handleReportDeposit}
+                className="w-full py-2.5 px-4 rounded-xl bg-[#1B4332] text-[#FAF6F0] font-medium text-sm hover:bg-[#2D6A4F] disabled:opacity-50 inline-flex items-center justify-center gap-2"
+              >
+                <CheckCircle className="w-4 h-4" />
+                {reporting ? 'Đang gửi thông báo...' : 'Tôi đã chuyển khoản — Chờ lễ tân đối chiếu'}
+              </button>
+              <p className="text-xs text-center text-[#4F5952]">
+                {secondsLeft === 0
+                  ? 'Đã hết 15 phút giữ chỗ. Nếu bạn đã chuyển khoản, vui lòng liên hệ lễ tân để được hỗ trợ.'
+                  : 'Bấm nút trên sau khi chuyển khoản để tạm dừng tự hủy 15 phút và báo ngay cho lễ tân đối chiếu.'}
+              </p>
+            </>
+          )}
         </div>
       </div>
     </div>

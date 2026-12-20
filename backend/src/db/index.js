@@ -21,6 +21,11 @@ export function initSchema() {
   const schemaPath = path.join(__dirname, 'schema.sql');
   const sql = fs.readFileSync(schemaPath, 'utf-8');
   db.exec(sql);
+
+  const apptCols = db.prepare('PRAGMA table_info(appointments)').all();
+  if (!apptCols.some((c) => c.name === 'deposit_reported_at')) {
+    db.exec('ALTER TABLE appointments ADD COLUMN deposit_reported_at TEXT');
+  }
 }
 
 /**

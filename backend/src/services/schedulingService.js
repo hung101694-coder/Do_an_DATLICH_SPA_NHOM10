@@ -49,7 +49,14 @@ export function getTodayDateStr() {
 export function expireOverdueHolds() {
   const nowStr = formatLocalDatetime(new Date());
   const overdue = db
-    .prepare(`SELECT id, booking_code FROM appointments WHERE status = 'HOLD' AND hold_expires_at IS NOT NULL AND hold_expires_at <= ?`)
+    .prepare(
+      `SELECT id, booking_code
+       FROM appointments
+       WHERE status = 'HOLD'
+         AND deposit_reported_at IS NULL
+         AND hold_expires_at IS NOT NULL
+         AND hold_expires_at <= ?`
+    )
     .all(nowStr);
 
   if (overdue.length === 0) return 0;
@@ -58,7 +65,7 @@ export function expireOverdueHolds() {
     const upd = db.prepare(`
       UPDATE appointments
       SET status = 'EXPIRED', updated_at = datetime('now', 'localtime')
-      WHERE id = ? AND status = 'HOLD'
+      WHERE id = ? AND status = 'HOLD' AND deposit_reported_at IS NULL
     `);
     for (const item of overdue) {
       const res = upd.run(item.id);
@@ -351,8 +358,16 @@ export async function createAppointmentHold(payload, actor) {
     }
 
     // Re-expire overdue holds inside exclusive transaction
+    // Re-expire overdue holds inside exclusive transaction
     const nowStr = formatLocalDatetime(new Date());
-    db.prepare(`UPDATE appointments SET status = 'EXPIRED', updated_at = datetime('now','localtime') WHERE status = 'HOLD' AND hold_expires_at <= ?`).run(nowStr);
+    db.prepare(
+      `UPDATE appointments
+       SET status = 'EXPIRED', updated_at = datetime('now','localtime')
+       WHERE status = 'HOLD'
+         AND deposit_reported_at IS NULL
+         AND hold_expires_at IS NOT NULL
+         AND hold_expires_at <= ?`
+    ).run(nowStr);
 
     // Find skilled & shift-matching KTVs
     let techQuery = `

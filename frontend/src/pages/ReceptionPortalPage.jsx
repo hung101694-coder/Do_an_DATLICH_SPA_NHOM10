@@ -25,6 +25,17 @@ export default function ReceptionPortalPage() {
     loadData();
   }, [statusFilter]);
 
+  useEffect(() => {
+    if (tab !== 'appointments') return;
+    const id = setInterval(() => {
+      const qs = new URLSearchParams();
+      if (statusFilter !== 'ALL') qs.set('status', statusFilter);
+      if (search.trim()) qs.set('search', search.trim());
+      apiFetch(`/appointments?${qs.toString()}`).then((d) => setAppointments(d.appointments || [])).catch(() => {});
+    }, 15000);
+    return () => clearInterval(id);
+  }, [tab, statusFilter, search]);
+
   async function runAction(id, endpoint, body = {}, msg) {
     try {
       await apiFetch(`/appointments/${id}/${endpoint}`, {
@@ -76,6 +87,13 @@ export default function ReceptionPortalPage() {
       showToast(err.message, 'error');
     }
   }
+
+  const reportedCount = appointments.filter((a) => a.status === 'HOLD' && a.deposit_reported_at).length;
+  const sortedAppointments = [...appointments].sort((x, y) => {
+    const xReported = x.status === 'HOLD' && x.deposit_reported_at ? 1 : 0;
+    const yReported = y.status === 'HOLD' && y.deposit_reported_at ? 1 : 0;
+    return yReported - xReported;
+  });
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8">
@@ -129,7 +147,7 @@ export default function ReceptionPortalPage() {
               className="px-3 py-2 text-sm rounded-xl border border-[#E6DCCD] bg-[#FAF6F0]"
             >
               <option value="ALL">Tất cả trạng thái</option>
-              <option value="HOLD">Giữ chỗ (chờ đối chiếu cọc)</option>
+              <option value="HOLD">Giữ chỗ / Chờ đối chiếu cọc</option>
               <option value="CONFIRMED">Đã xác nhận (chờ check-in)</option>
               <option value="CHECKED_IN">Đã check-in</option>
               <option value="IN_PROGRESS">Đang thực hiện</option>
@@ -144,71 +162,110 @@ export default function ReceptionPortalPage() {
             </button>
           </div>
 
-          <div className="space-y-3">
-            {appointments.map((a) => (
-              <div key={a.id} className="lotus-card p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-xs font-bold text-[#A87E43]">{a.booking_code}</span>
-                    <StatusBadge status={a.status} />
-                    <span className="text-xs text-[#4F5952]">{a.appointment_date} • {minutesToTime(a.start_minute)}–{minutesToTime(a.end_minute)}</span>
-                  </div>
-                  <div className="font-bold text-[#1B4332]">
-                    {a.customer_name} ({a.customer_phone}) — <span className="font-medium">{a.service_name}</span>
-                  </div>
-                  <div className="text-xs text-[#4F5952] flex flex-wrap gap-x-4">
-                    <span>KTV: <strong>{a.technician_name}</strong></span>
-                    <span>Phòng: <strong>{a.room_name}</strong></span>
-                    <span>Tổng: <strong>{formatVnd(a.total_amount)}</strong></span>
-                    <span>Đã cọc: <strong>{formatVnd(a.deposit_paid)}</strong></span>
-                    <span>Còn lại: <strong className="text-amber-700">{formatVnd(a.remaining_amount)}</strong></span>
-                  </div>
-                </div>
+          {reportedCount > 0 && (
+            <div className="mb-4 p-3.5 rounded-xl bg-sky-50 border border-sky-300 text-sky-900 text-xs sm:text-sm flex items-center gap-2 font-medium">
+              <BellRing className="w-4 h-4 text-sky-700 shrink-0" />
+              <span>
+                Có <strong>{reportedCount}</strong> lịch hẹn khách đã báo chuyển khoản đang chờ đối chiếu sao kê và xác nhận cọc.
+              </span>
+            </div>
+          )}
 
-                <div className="flex flex-wrap gap-2 shrink-0">
-                  {a.status === 'HOLD' && (
-                    <button
-                      onClick={() => runAction(a.id, 'confirm-deposit', { method: 'VIETQR' }, `Đã xác nhận cọc cho ${a.booking_code}`)}
-                      className="btn-gold px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1"
-                    >
-                      <CheckCircle className="w-3.5 h-3.5" /> Xác nhận đã nhận cọc ({formatVnd(a.deposit_required)})
-                    </button>
-                  )}
-                  {a.status === 'CONFIRMED' && (
-                    <>
+          <div className="space-y-3">
+            {sortedAppointments.map((a) => {
+              const isReported = a.status === 'HOLD' && Boolean(a.deposit_reported_at);
+              return (
+                <div
+                  key={a.id}
+                  className={`lotus-card p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
+                    isReported ? 'border-sky-400 bg-sky-50/40 ring-1 ring-sky-200' : ''
+                  }`}
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-bold text-[#A87E43]">{a.booking_code}</span>
+                      {isReported ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-300">
+                          <CheckCircle className="w-3.5 h-3.5" /> Đã báo CK — Chờ đối chiếu
+                        </span>
+                      ) : (
+                        <StatusBadge status={a.status} />
+                      )}
+                      <span className="text-xs text-[#4F5952]">{a.appointment_date} • {minutesToTime(a.start_minute)}–{minutesToTime(a.end_minute)}</span>
+                    </div>
+                    <div className="font-bold text-[#1B4332]">
+                      {a.customer_name} ({a.customer_phone}) — <span className="font-medium">{a.service_name}</span>
+                    </div>
+                    <div className="text-xs text-[#4F5952] flex flex-wrap gap-x-4">
+                      <span>KTV: <strong>{a.technician_name}</strong></span>
+                      <span>Phòng: <strong>{a.room_name}</strong></span>
+                      <span>Tổng: <strong>{formatVnd(a.total_amount)}</strong></span>
+                      <span>Đã cọc: <strong>{formatVnd(a.deposit_paid)}</strong></span>
+                      <span>Còn lại: <strong className="text-amber-700">{formatVnd(a.remaining_amount)}</strong></span>
+                    </div>
+                    {isReported && (
+                      <div className="text-xs text-sky-900 bg-sky-100/70 border border-sky-200 rounded-lg px-2.5 py-1.5 inline-block">
+                        Khách báo chuyển khoản lúc <strong>{a.deposit_reported_at}</strong> • Nội dung CK cần dò: <strong className="font-mono">COC {a.booking_code}</strong> (đã tạm dừng hủy 15 phút)
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap gap-2 shrink-0">
+                    {a.status === 'HOLD' && (
                       <button
-                        onClick={() => runAction(a.id, 'check-in', {}, `Đã check-in khách ${a.customer_name}`)}
-                        className="btn-primary px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1"
+                        onClick={() => runAction(a.id, 'confirm-deposit', { method: 'VIETQR' }, `Đã xác nhận cọc cho ${a.booking_code}`)}
+                        className="btn-gold px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1"
                       >
-                        <UserCheck className="w-3.5 h-3.5" /> Check-in
+                        <CheckCircle className="w-3.5 h-3.5" /> Xác nhận đã nhận cọc ({formatVnd(a.deposit_required)})
                       </button>
+                    )}
+                    {a.status === 'CONFIRMED' && (
+                      <>
+                        <button
+                          onClick={() => runAction(a.id, 'check-in', {}, `Đã check-in khách ${a.customer_name}`)}
+                          className="btn-primary px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1"
+                        >
+                          <UserCheck className="w-3.5 h-3.5" /> Check-in
+                        </button>
+                        <button
+                          onClick={() => runAction(a.id, 'no-show', {}, `Đã đánh dấu Không đến cho ${a.booking_code}`)}
+                          className="px-3 py-1.5 rounded-lg border border-rose-300 text-rose-800 text-xs font-medium hover:bg-rose-50 inline-flex items-center gap-1"
+                        >
+                          <UserX className="w-3.5 h-3.5" /> Không đến
+                        </button>
+                      </>
+                    )}
+                    {['COMPLETED', 'CUSTOMER_CONFIRMED'].includes(a.status) && a.remaining_amount > 0 && (
                       <button
-                        onClick={() => runAction(a.id, 'no-show', {}, `Đã đánh dấu Không đến cho ${a.booking_code}`)}
-                        className="px-3 py-1.5 rounded-lg border border-rose-300 text-rose-800 text-xs font-medium hover:bg-rose-50 inline-flex items-center gap-1"
+                        onClick={() => runAction(a.id, 'collect-payment', { method: 'CASH' }, `Đã thu đủ ${formatVnd(a.remaining_amount)} cho ${a.booking_code}`)}
+                        className="btn-primary px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1"
                       >
-                        <UserX className="w-3.5 h-3.5" /> Không đến
+                        <DollarSign className="w-3.5 h-3.5" /> Thu phần còn lại ({formatVnd(a.remaining_amount)})
                       </button>
-                    </>
-                  )}
-                  {['COMPLETED', 'CUSTOMER_CONFIRMED'].includes(a.status) && a.remaining_amount > 0 && (
-                    <button
-                      onClick={() => runAction(a.id, 'collect-payment', { method: 'CASH' }, `Đã thu đủ ${formatVnd(a.remaining_amount)} cho ${a.booking_code}`)}
-                      className="btn-primary px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1"
-                    >
-                      <DollarSign className="w-3.5 h-3.5" /> Thu phần còn lại ({formatVnd(a.remaining_amount)})
-                    </button>
-                  )}
-                  {['HOLD', 'CONFIRMED'].includes(a.status) && (
-                    <button
-                      onClick={() => runAction(a.id, 'cancel', { reason: 'Lễ tân hủy theo yêu cầu khách' }, `Đã hủy lịch ${a.booking_code}`)}
-                      className="px-2.5 py-1.5 rounded-lg border border-stone-300 text-stone-700 text-xs hover:bg-stone-100 inline-flex items-center gap-1"
-                    >
-                      <XCircle className="w-3.5 h-3.5" /> Hủy
-                    </button>
-                  )}
+                    )}
+                    {['HOLD', 'CONFIRMED'].includes(a.status) && (
+                      <button
+                        onClick={() =>
+                          runAction(
+                            a.id,
+                            'cancel',
+                            {
+                              reason: isReported
+                                ? 'Lễ tân đối chiếu sao kê chưa nhận được chuyển khoản cọc'
+                                : 'Lễ tân hủy theo yêu cầu khách'
+                            },
+                            `Đã hủy lịch ${a.booking_code}`
+                          )
+                        }
+                        className="px-2.5 py-1.5 rounded-lg border border-stone-300 text-stone-700 text-xs hover:bg-stone-100 inline-flex items-center gap-1"
+                      >
+                        <XCircle className="w-3.5 h-3.5" /> {isReported ? 'Chưa nhận tiền / Hủy' : 'Hủy'}
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </>
       ) : (
