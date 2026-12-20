@@ -158,7 +158,7 @@ router.get('/:id', authenticate, async (req, res) => {
   });
 });
 
-router.post('/', authenticate, async (req, res, next) => {
+router.post('/', authenticate, requireRole('CUSTOMER', 'RECEPTIONIST', 'ADMIN'), async (req, res, next) => {
   try {
     const result = await createAppointmentHold(req.body || {}, req.user);
     res.status(201).json(result);
@@ -219,7 +219,7 @@ router.post('/:id/simulate-bank-confirm', authenticate, (req, res, next) => {
   }
 });
 
-router.post('/:id/reschedule', authenticate, (req, res, next) => {
+router.post('/:id/reschedule', authenticate, requireRole('CUSTOMER', 'RECEPTIONIST', 'ADMIN'), (req, res, next) => {
   try {
     const appointment = rescheduleAppointment(req.params.id, req.body || {}, req.user);
     res.json({ appointment });
@@ -228,11 +228,15 @@ router.post('/:id/reschedule', authenticate, (req, res, next) => {
   }
 });
 
-router.post('/:id/cancel', authenticate, (req, res, next) => {
+router.post('/:id/cancel', authenticate, requireRole('CUSTOMER', 'RECEPTIONIST', 'ADMIN'), (req, res, next) => {
   try {
     const { reason, nowOverride } = req.body || {};
+    const parsedOverride =
+      process.env.NODE_ENV === 'test' && nowOverride ? new Date(nowOverride) : null;
+    const validOverride =
+      parsedOverride && !Number.isNaN(parsedOverride.getTime()) ? parsedOverride : null;
     const result = cancelAppointment(req.params.id, reason, req.user, {
-      nowOverride: nowOverride ? new Date(nowOverride) : null
+      nowOverride: validOverride
     });
     res.json(result);
   } catch (err) {
@@ -296,7 +300,7 @@ router.post('/:id/complete', authenticate, requireRole('TECHNICIAN', 'ADMIN'), (
   }
 });
 
-router.post('/:id/customer-confirm', authenticate, (req, res, next) => {
+router.post('/:id/customer-confirm', authenticate, requireRole('CUSTOMER', 'ADMIN'), (req, res, next) => {
   try {
     const appointment = customerConfirmCompletion(req.params.id, req.user);
     res.json({ appointment });

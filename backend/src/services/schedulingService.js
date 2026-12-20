@@ -53,7 +53,7 @@ export function expireOverdueHolds() {
       `SELECT id, booking_code
        FROM appointments
        WHERE status = 'HOLD'
-         AND deposit_reported_at IS NULL
+         
          AND hold_expires_at IS NOT NULL
          AND hold_expires_at <= ?`
     )
@@ -65,7 +65,7 @@ export function expireOverdueHolds() {
     const upd = db.prepare(`
       UPDATE appointments
       SET status = 'EXPIRED', updated_at = datetime('now', 'localtime')
-      WHERE id = ? AND status = 'HOLD' AND deposit_reported_at IS NULL
+      WHERE id = ? AND status = 'HOLD'
     `);
     for (const item of overdue) {
       const res = upd.run(item.id);
@@ -285,6 +285,14 @@ export async function createAppointmentHold(payload, actor) {
     actor.role === 'CUSTOMER'
       ? actor.id
       : Number(requestedCustomerId || actor.id);
+    const targetCustomer = db
+    .prepare(`SELECT id FROM users WHERE id = ? AND role = 'CUSTOMER' AND is_active = 1`)
+    .get(targetCustomerId);
+  if (!targetCustomer) {
+    const err = new Error('Khách hàng không tồn tại hoặc không hợp lệ');
+    err.status = 400;
+    throw err;
+  }
 
   const settings = getAllSettings();
   const cleanupMinutes = settings.cleanup_minutes ?? 15;
@@ -364,7 +372,7 @@ export async function createAppointmentHold(payload, actor) {
       `UPDATE appointments
        SET status = 'EXPIRED', updated_at = datetime('now','localtime')
        WHERE status = 'HOLD'
-         AND deposit_reported_at IS NULL
+         
          AND hold_expires_at IS NOT NULL
          AND hold_expires_at <= ?`
     ).run(nowStr);
