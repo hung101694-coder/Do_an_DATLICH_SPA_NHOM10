@@ -128,7 +128,7 @@ export default function QrDepositModal({ appointment, qrData, onClose, onReporte
                 Đóng
               </button>
               <p className="text-xs text-center text-sky-800">
-                Đã ghi nhận báo chuyển khoản lúc {appointment.deposit_reported_at}. Hệ thống đã tạm dừng hủy tự động 15 phút để lễ tân đối chiếu.
+                Đã ghi nhận báo chuyển khoản lúc {appointment.deposit_reported_at}. Lịch được giữ đến {appointment.hold_expires_at?.slice(11, 16)} để lễ tân đối chiếu. Nếu quá giờ mà chưa được xác nhận, vui lòng liên hệ lễ tân.
               </p>
             </>
           ) : (
@@ -145,7 +145,7 @@ export default function QrDepositModal({ appointment, qrData, onClose, onReporte
               <p className="text-xs text-center text-[#4F5952]">
                 {secondsLeft === 0
                   ? 'Đã hết 15 phút giữ chỗ. Nếu bạn đã chuyển khoản, vui lòng liên hệ lễ tân để được hỗ trợ.'
-                  : 'Bấm nút trên sau khi chuyển khoản để tạm dừng tự hủy 15 phút và báo ngay cho lễ tân đối chiếu.'}
+                  : 'Bấm nút trên sau khi chuyển khoản để gia hạn giữ chỗ thêm 30 phút và báo ngay cho lễ tân đối chiếu.'}
               </p>
             </>
           )}
