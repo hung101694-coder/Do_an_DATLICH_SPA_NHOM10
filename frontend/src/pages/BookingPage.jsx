@@ -495,7 +495,7 @@ export default function BookingPage() {
             setCreatedModal(null);
             navigate('/portal/customer');
           }}
-          onConfirmed={() => {
+          onReported={() => {
             setCreatedModal(null);
             navigate('/portal/customer');
           }}

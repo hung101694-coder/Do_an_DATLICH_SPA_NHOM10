@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { db } from '../db/index.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
+import { reportDepositTransfer } from '../services/appointmentService.js';
 import {
   buildPaymentQrData,
   createAppointmentHold,
@@ -173,6 +174,14 @@ router.post('/:id/confirm-deposit', authenticate, requireRole('RECEPTIONIST', 'A
       return res.status(400).json({ error: 'Phương thức thanh toán không hợp lệ' });
     }
     const appointment = confirmDeposit(req.params.id, req.user, body);
+    res.json({ appointment });
+  } catch (err) {
+    next(err);
+  }
+});
+router.post('/:id/report-deposit', authenticate, (req, res, next) => {
+  try {
+    const appointment = reportDepositTransfer(req.params.id, req.user);
     res.json({ appointment });
   } catch (err) {
     next(err);
