@@ -396,6 +396,28 @@ async function runTests() {
   expireOverdueHolds();
   assert.equal(db.prepare('SELECT status FROM appointments WHERE id = ?').get(rpId).status, 'EXPIRED');
   console.log('[PASS] Báo chuyển khoản: gia hạn có giới hạn, quá hạn vẫn tự hết hạn.');
+    // A8: số liệu dashboard khớp với dữ liệu gốc
+  const dash = (await api('/admin/dashboard', { token: adminToken })).data;
+  for (const k of dash.ktvPerformance) {
+    const real = db
+      .prepare(`SELECT COUNT(*) AS c FROM appointments WHERE technician_id = ? AND status IN ('COMPLETED','CUSTOMER_CONFIRMED','PAID')`)
+      .get(k.id).c;
+    assert.equal(k.total_sessions, real, `Số buổi của ${k.full_name} phải khớp dữ liệu gốc`);
+  }
+  const days = dash.dailyRevenue.map((d) => d.date);
+  assert.deepEqual(days, [...days].sort(), 'Biểu đồ doanh thu phải sắp theo ngày tăng dần');
+  const attended = db
+    .prepare(`SELECT COUNT(*) AS c FROM appointments WHERE status IN ('CHECKED_IN','IN_PROGRESS','COMPLETED','CUSTOMER_CONFIRMED','PAID')`)
+    .get().c;
+  const noShows = db.prepare(`SELECT COUNT(*) AS c FROM appointments WHERE status = 'NO_SHOW'`).get().c;
+  assert.equal(dash.kpis.noShowRate, Number(((noShows / Math.max(1, attended + noShows)) * 100).toFixed(1)));
+  console.log('[PASS] Dashboard: số buổi KTV, thứ tự biểu đồ doanh thu và tỷ lệ không đến khớp dữ liệu gốc.');
+    const dash12m = (await api('/admin/dashboard?range=12m', { token: adminToken })).data;
+  assert.equal(dash12m.range, '12m');
+  assert.ok(dash12m.dailyRevenue.every((d) => d.date.length === 7), 'Chế độ 12m phải nhóm theo tháng');
+  const dashBad = (await api('/admin/dashboard?range=__proto__', { token: adminToken })).data;
+  assert.equal(dashBad.range, '14d', 'Giá trị lạ phải quay về mặc định 14d');
+  console.log('[PASS] Dashboard: chọn được khoảng thời gian 14d/30d/90d/12m, giá trị lạ về mặc định.');
   console.log('\n🎉 TẤT CẢ CÁC BÀI KIỂM THỬ POC & NGHIỆP VỤ ĐỀU ĐẠT 100%!');
 }
 

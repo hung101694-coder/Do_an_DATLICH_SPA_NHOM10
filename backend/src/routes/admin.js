@@ -33,12 +33,21 @@ router.get('/policy/public', (_req, res) => {
 // Everything below requires ADMIN (FR-13 & FR-14: Receptionist & KTV must NOT access revenue dashboard or config)
 router.use(authenticate, requireRole('ADMIN'));
 
-router.get('/dashboard', (_req, res) => {
-  const totalAppointments = db.prepare('SELECT COUNT(*) AS cnt FROM appointments').get().cnt;
+// Khoảng thời gian xem doanh thu: 14d (mặc định), 30d, 90d theo ngày; 12m theo tháng.
+// key = độ dài chuỗi ngày: 10 -> 'YYYY-MM-DD', 7 -> 'YYYY-MM'
+const REVENUE_RANGES = {
+  '14d': { key: 10, count: 14 },
+  '30d': { key: 10, count: 30 },
+  '90d': { key: 10, count: 90 },
+  '12m': { key: 7, count: 12 }
+};
+router.get('/dashboard', (req, res) => {
+  const rangeKey = Object.hasOwn(REVENUE_RANGES, req.query.range) ? req.query.range : '14d';
+  const { key, count } = REVENUE_RANGES[rangeKey];
+    const totalAppointments = db.prepare('SELECT COUNT(*) AS cnt FROM appointments').get().cnt;
   const paidAppointments = db.prepare(`SELECT COUNT(*) AS cnt FROM appointments WHERE status = 'PAID'`).get().cnt;
   const noShowCount = db.prepare(`SELECT COUNT(*) AS cnt FROM appointments WHERE status = 'NO_SHOW'`).get().cnt;
   const cancelledCount = db.prepare(`SELECT COUNT(*) AS cnt FROM appointments WHERE status = 'CANCELLED'`).get().cnt;
-  const holdCount = db.prepare(`SELECT COUNT(*) AS cnt FROM appointments WHERE status = 'HOLD'`).get().cnt;
 
   const grossInflow = db
     .prepare(
@@ -54,23 +63,28 @@ router.get('/dashboard', (_req, res) => {
     .prepare(`SELECT COUNT(*) AS cnt, COALESCE(ROUND(AVG(rating), 2), 0) AS avg FROM reviews WHERE is_hidden = 0`)
     .get();
   const lowRatingCount = db
-    .prepare(`SELECT COUNT(*) AS cnt FROM reviews WHERE rating < 3`)
+        .prepare(`SELECT COUNT(*) AS cnt FROM reviews WHERE rating < 3 AND is_hidden = 0`)
     .get().cnt;
 
   const statusBreakdown = db
     .prepare(`SELECT status, COUNT(*) AS count FROM appointments GROUP BY status`)
     .all();
 
-  const dailyRevenue = db
+    const dailyRevenue = db
     .prepare(
-      `SELECT substr(created_at, 1, 10) AS date,
-              SUM(CASE WHEN type != 'REFUND' THEN amount ELSE -amount END) AS net_revenue
-       FROM payments
-       WHERE status = 'CONFIRMED'
-         AND COALESCE(method, '') != 'BANK_AUTO_PHASE2'
-       GROUP BY substr(created_at, 1, 10)
-       ORDER BY date ASC
-       LIMIT 14`
+            `SELECT date, net_revenue, inflow, refunded FROM (
+         SELECT substr(COALESCE(confirmed_at, created_at), 1, ${key}) AS date,
+                SUM(CASE WHEN type != 'REFUND' THEN amount ELSE -amount END) AS net_revenue,
+                SUM(CASE WHEN type != 'REFUND' THEN amount ELSE 0 END) AS inflow,
+                SUM(CASE WHEN type = 'REFUND' THEN amount ELSE 0 END) AS refunded
+         FROM payments
+         WHERE status = 'CONFIRMED'
+           AND COALESCE(method, '') != 'BANK_AUTO_PHASE2'
+         GROUP BY substr(COALESCE(confirmed_at, created_at), 1, ${key})
+         ORDER BY date DESC
+         LIMIT ${count}
+       )
+       ORDER BY date ASC`
     )
     .all();
 
@@ -79,7 +93,7 @@ router.get('/dashboard', (_req, res) => {
       `SELECT s.id, s.name, s.category, s.price, s.avg_rating, s.review_count,
               COUNT(a.id) AS booking_count
        FROM services s
-       LEFT JOIN appointments a ON a.service_id = s.id AND a.status NOT IN ('EXPIRED', 'CANCELLED')
+              LEFT JOIN appointments a ON a.service_id = s.id AND a.status NOT IN ('EXPIRED', 'CANCELLED', 'NO_SHOW', 'HOLD')
        GROUP BY s.id
        ORDER BY booking_count DESC, s.avg_rating DESC
        LIMIT 8`
@@ -89,7 +103,7 @@ router.get('/dashboard', (_req, res) => {
   const ktvPerformance = db
     .prepare(
       `SELECT u.id, u.full_name, u.specialty,
-              COUNT(a.id) AS total_sessions,
+              COUNT(DISTINCT a.id) AS total_sessions,
               COALESCE(ROUND(AVG(r.rating), 2), 0) AS avg_rating
        FROM users u
        LEFT JOIN appointments a ON a.technician_id = u.id AND a.status IN ('COMPLETED', 'CUSTOMER_CONFIRMED', 'PAID')
@@ -121,7 +135,14 @@ router.get('/dashboard', (_req, res) => {
     )
     .all();
 
-  const noShowDenominator = Math.max(1, totalAppointments - holdCount);
+    // Tỷ lệ không đến = không đến / (đã đến + không đến). Không tính lịch hủy, hết hạn, giữ chỗ hay chưa tới hạn.
+  const attendedCount = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM appointments
+       WHERE status IN ('CHECKED_IN', 'IN_PROGRESS', 'COMPLETED', 'CUSTOMER_CONFIRMED', 'PAID')`
+    )
+    .get().cnt;
+  const noShowDenominator = Math.max(1, attendedCount + noShowCount);
   const noShowRate = Number(((noShowCount / noShowDenominator) * 100).toFixed(1));
 
   res.json({
@@ -138,6 +159,8 @@ router.get('/dashboard', (_req, res) => {
       totalReviews: avgRatingRow.cnt,
       lowRatingCount
     },
+    range: rangeKey,
+    periodNetRevenue: dailyRevenue.reduce((sum, d) => sum + d.net_revenue, 0),
     statusBreakdown,
     dailyRevenue,
     topServices,
