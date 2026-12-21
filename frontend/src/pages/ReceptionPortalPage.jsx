@@ -148,6 +148,7 @@ export default function ReceptionPortalPage() {
             >
               <option value="ALL">Tất cả trạng thái</option>
               <option value="HOLD">Giữ chỗ / Chờ đối chiếu cọc</option>
+                            <option value="EXPIRED">Hết hạn giữ chỗ (có thể cọc đến muộn)</option>
               <option value="CONFIRMED">Đã xác nhận (chờ check-in)</option>
               <option value="CHECKED_IN">Đã check-in</option>
               <option value="IN_PROGRESS">Đang thực hiện</option>
@@ -211,6 +212,27 @@ export default function ReceptionPortalPage() {
                   </div>
 
                   <div className="flex flex-wrap gap-2 shrink-0">
+                                    {a.status === 'EXPIRED' && a.deposit_required > 0 && (
+                    <button
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            `Chỉ bấm khi đã thấy ${formatVnd(a.deposit_required)} về tài khoản. Khôi phục lịch ${a.booking_code} và xác nhận cọc?`
+                          )
+                        ) {
+                          runAction(
+                            a.id,
+                            'confirm-deposit',
+                            { method: 'VIETQR', note: 'Xác nhận cọc đến muộn sau khi lịch hết hạn giữ chỗ' },
+                            `Đã khôi phục và xác nhận cọc cho ${a.booking_code}`
+                          );
+                        }
+                      }}
+                      className="btn-gold px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1"
+                    >
+                      <CheckCircle className="w-3.5 h-3.5" /> Cọc đến muộn — Khôi phục ({formatVnd(a.deposit_required)})
+                    </button>
+                  )}
                     {a.status === 'HOLD' && (
                       <button
                         onClick={() => runAction(a.id, 'confirm-deposit', { method: 'VIETQR' }, `Đã xác nhận cọc cho ${a.booking_code}`)}

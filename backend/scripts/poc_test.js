@@ -418,6 +418,38 @@ async function runTests() {
   const dashBad = (await api('/admin/dashboard?range=__proto__', { token: adminToken })).data;
   assert.equal(dashBad.range, '14d', 'Giá trị lạ phải quay về mặc định 14d');
   console.log('[PASS] Dashboard: chọn được khoảng thời gian 14d/30d/90d/12m, giá trị lạ về mặc định.');
+    // A5: cọc đến muộn. Lịch đã hết hạn được khôi phục nếu khung giờ còn trống, bị chặn nếu đã có người đặt
+  const expireNow = (id) => {
+    db.prepare(`UPDATE appointments SET hold_expires_at = datetime('now','localtime','-1 minute') WHERE id = ?`).run(id);
+    expireOverdueHolds();
+  };
+  const holdBody = (date) => ({
+    serviceId: 1,
+    date,
+    startMinute: 540,
+    healthDeclaration: { skinType: 'oily', consentGiven: true }
+  });
+
+  const lateHold = await api('/appointments', { method: 'POST', token: cust1Token, body: holdBody(futureDateStr(45)) });
+  assert.equal(lateHold.status, 201);
+  const lateId = lateHold.data.appointment.id;
+  expireNow(lateId);
+  assert.equal(db.prepare('SELECT status FROM appointments WHERE id = ?').get(lateId).status, 'EXPIRED');
+  const revive = await api(`/appointments/${lateId}/confirm-deposit`, { method: 'POST', token: recToken, body: { method: 'VIETQR' } });
+  assert.equal(revive.status, 200);
+  assert.equal(revive.data.appointment.status, 'CONFIRMED');
+  assert.equal(revive.data.appointment.deposit_paid, 240000);
+
+  const holdA = await api('/appointments', { method: 'POST', token: cust1Token, body: holdBody(futureDateStr(46)) });
+  assert.equal(holdA.status, 201);
+  const idA = holdA.data.appointment.id;
+  expireNow(idA);
+  const holdB = await api('/appointments', { method: 'POST', token: cust2Token, body: holdBody(futureDateStr(46)) });
+  assert.equal(holdB.status, 201);
+  const reviveA = await api(`/appointments/${idA}/confirm-deposit`, { method: 'POST', token: recToken, body: { method: 'VIETQR' } });
+  assert.equal(reviveA.status, 409);
+  assert.equal(db.prepare('SELECT status FROM appointments WHERE id = ?').get(idA).status, 'EXPIRED');
+  console.log('[PASS] Cọc đến muộn: khôi phục được khi khung giờ còn trống, bị chặn (409) khi đã có người đặt.');
   console.log('\n🎉 TẤT CẢ CÁC BÀI KIỂM THỬ POC & NGHIỆP VỤ ĐỀU ĐẠT 100%!');
 }
 
