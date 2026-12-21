@@ -74,7 +74,49 @@ export function getAppointmentById(id) {
     )
     .get(Number(id));
 }
+// --- Khôi phục lịch đã hết hạn khi lễ tân xác nhận cọc muộn ---
+function expiredDepositError(status, message) {
+  const err = new Error(message);
+  err.status = status;
+  return err;
+}
 
+function assertCanReviveExpired(appt) {
+  if (!(appt.deposit_required > 0) || appt.deposit_paid > 0) {
+    throw expiredDepositError(400, 'Lịch này không có khoản cọc nào đang chờ xác nhận');
+  }
+
+  const [y, m, d] = appt.appointment_date.split('-').map(Number);
+  const startAt = new Date(y, m - 1, d, Math.floor(appt.start_minute / 60), appt.start_minute % 60, 0);
+  if (startAt.getTime() <= Date.now()) {
+    throw expiredDepositError(400, 'Đã quá giờ hẹn nên không thể khôi phục lịch. Vui lòng hoàn tiền cho khách');
+  }
+
+  const placeholders = BLOCKING_STATUSES.map(() => '?').join(',');
+  const taken = db
+    .prepare(
+      `SELECT 1 FROM appointments
+       WHERE id != ? AND appointment_date = ? AND status IN (${placeholders})
+         AND (technician_id = ? OR room_id = ?)
+         AND start_minute < ? AND blocked_end_minute > ?
+       LIMIT 1`
+    )
+    .get(
+      appt.id,
+      appt.appointment_date,
+      ...BLOCKING_STATUSES,
+      appt.technician_id,
+      appt.room_id,
+      appt.blocked_end_minute,
+      appt.start_minute
+    );
+  if (taken) {
+    throw expiredDepositError(
+      409,
+      'Khung giờ này đã có người khác đặt sau khi lịch hết hạn. Vui lòng hoàn tiền cho khách hoặc tạo lịch mới'
+    );
+  }
+}
 export function confirmDeposit(id, actor, { method = 'VIETQR', note = 'Lễ tân đối chiếu chuyển khoản thành công' } = {}) {
   expireOverdueHolds();
   return withTransaction(() => {
@@ -84,7 +126,11 @@ export function confirmDeposit(id, actor, { method = 'VIETQR', note = 'Lễ tân
       err.status = 404;
       throw err;
     }
-    if (appt.status !== 'HOLD') {
+        // Cọc đến muộn: lịch đã EXPIRED vẫn được khôi phục nếu khung giờ còn trống
+    const revivedFromExpired = appt.status === 'EXPIRED';
+    if (revivedFromExpired) {
+      assertCanReviveExpired(appt);
+    } else if (appt.status !== 'HOLD') {
       const err = new Error(`Không thể xác nhận cọc khi lịch đang ở trạng thái ${appt.status}`);
       err.status = 400;
       throw err;
@@ -116,10 +162,10 @@ export function confirmDeposit(id, actor, { method = 'VIETQR', note = 'Lễ tân
 
     logAudit({
       actor,
-      action: 'CONFIRM_DEPOSIT',
+            action: revivedFromExpired ? 'CONFIRM_DEPOSIT_AFTER_EXPIRY' : 'CONFIRM_DEPOSIT',
       entityType: 'APPOINTMENT',
       entityId: appt.booking_code,
-      detail: { amount: paid, remaining, method }
+            detail: { amount: paid, remaining, method, revivedFromExpired }
     });
 
     createNotification({
