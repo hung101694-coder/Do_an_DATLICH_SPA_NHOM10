@@ -450,6 +450,45 @@ async function runTests() {
   assert.equal(reviveA.status, 409);
   assert.equal(db.prepare('SELECT status FROM appointments WHERE id = ?').get(idA).status, 'EXPIRED');
   console.log('[PASS] Cọc đến muộn: khôi phục được khi khung giờ còn trống, bị chặn (409) khi đã có người đặt.');
+    // A7: chống giữ chỗ ảo
+  const hb = (date, startMinute, serviceId = 1) => ({
+    serviceId,
+    date,
+    startMinute,
+    healthDeclaration: { skinType: 'oily', consentGiven: true }
+  });
+  const book = (token, body) => api('/appointments', { method: 'POST', token, body });
+  const newCustomer = async (tag) => {
+    const r = await api('/auth/register', {
+      method: 'POST',
+      body: { full_name: `Khách ${tag}`, email: `${tag}${Date.now()}@test.vn`, phone: '0988000111', password: 'matkhau-test-123' }
+    });
+    assert.equal(r.status, 201);
+    return r.data.token;
+  };
+
+  // Ngày quá khứ, giờ lẻ, ngày sai định dạng
+  assert.equal((await book(cust1Token, hb('2020-01-01', 540))).status, 400);
+  assert.equal((await book(cust1Token, hb(futureDateStr(50), 545))).status, 400);
+  assert.equal((await book(cust1Token, hb('khong-phai-ngay', 540))).status, 400);
+
+  // Giới hạn 2 lịch giữ chỗ chưa cọc, và không được đặt trùng giờ của chính mình
+  const holdTok = await newCustomer('hold');
+  assert.equal((await book(holdTok, hb(futureDateStr(50), 540))).status, 201);
+  assert.equal((await book(holdTok, hb(futureDateStr(50), 660))).status, 201);
+  assert.equal((await book(holdTok, hb(futureDateStr(50), 570))).status, 409); // trùng lịch đầu
+  assert.equal((await book(holdTok, hb(futureDateStr(50), 780))).status, 429); // quá giới hạn 2
+
+  // Giới hạn 3 lịch sắp tới không cọc (dịch vụ dưới 500.000đ)
+  const cheapId = db.prepare('SELECT id FROM services WHERE price < 500000 AND is_active = 1 ORDER BY id LIMIT 1').get().id;
+  const cheapTok = await newCustomer('cheap');
+  for (const m of [540, 660, 780]) {
+    const ok = await book(cheapTok, hb(futureDateStr(51), m, cheapId));
+    assert.equal(ok.status, 201);
+    assert.equal(ok.data.appointment.status, 'CONFIRMED');
+  }
+  assert.equal((await book(cheapTok, hb(futureDateStr(51), 900, cheapId))).status, 429);
+  console.log('[PASS] Chống giữ chỗ ảo: chặn ngày quá khứ/giờ lẻ, trùng giờ của chính mình, quá 2 lịch giữ chỗ và quá 3 lịch không cọc.');
   console.log('\n🎉 TẤT CẢ CÁC BÀI KIỂM THỬ POC & NGHIỆP VỤ ĐỀU ĐẠT 100%!');
 }
 

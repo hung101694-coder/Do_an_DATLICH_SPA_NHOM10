@@ -258,7 +258,15 @@ function generateBookingCode(dateStr) {
   const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
   return `SV-${yymmdd}-${rand}`;
 }
+// --- A7: chống giữ chỗ ảo ---
+const MAX_ACTIVE_HOLDS = 2; // số lịch giữ chỗ chưa cọc tối đa mỗi khách
+const MAX_UNPAID_UPCOMING = 3; // số lịch sắp tới không cọc tối đa mỗi khách
 
+function bookingError(status, message) {
+  const err = new Error(message);
+  err.status = status;
+  return err;
+}
 /**
  * FR-04 & NFR-06: Atomic appointment hold inside BEGIN IMMEDIATE transaction.
  * Guarantees 0 double-bookings even under 100 simultaneous requests.
@@ -299,6 +307,21 @@ export async function createAppointmentHold(payload, actor) {
   const holdMinutes = settings.hold_minutes ?? 15;
   const depositThreshold = settings.deposit_threshold ?? 500000;
   const depositPercent = settings.deposit_percent ?? 30;
+    // A7: kiểm tra ngày, giờ hợp lệ (trước khi tính thứ trong tuần để ngày sai không gây lỗi 500)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || '')) || Number.isNaN(new Date(`${date}T00:00:00`).getTime())) {
+    throw bookingError(400, 'Ngày đặt lịch không hợp lệ (định dạng YYYY-MM-DD)');
+  }
+  const stepMinutes = settings.slot_step_minutes ?? 30;
+  const startNum = Number(startMinute);
+  if (!Number.isInteger(startNum) || startNum % stepMinutes !== 0) {
+    throw bookingError(400, `Giờ bắt đầu phải là bội số của ${stepMinutes} phút`);
+  }
+  const todayStr = getTodayDateStr();
+  const nowDate = new Date();
+  const nowMinutes = nowDate.getHours() * 60 + nowDate.getMinutes();
+  if (date < todayStr || (date === todayStr && startNum <= nowMinutes + 15)) {
+    throw bookingError(400, 'Không thể đặt lịch trong quá khứ hoặc quá sát giờ hiện tại');
+  }
   const dow = getDayOfWeek(date);
 
   expireOverdueHolds();
@@ -376,6 +399,48 @@ export async function createAppointmentHold(payload, actor) {
          AND hold_expires_at IS NOT NULL
          AND hold_expires_at <= ?`
     ).run(nowStr);
+        // A7: chống giữ chỗ ảo
+    const activePlaceholders = BLOCKING_STATUSES.map(() => '?').join(',');
+
+    // Một khách không được có hai lịch chồng thời gian
+    const selfOverlap = db
+      .prepare(
+        `SELECT 1 FROM appointments
+         WHERE customer_id = ? AND appointment_date = ? AND status IN (${activePlaceholders})
+           AND start_minute < ? AND blocked_end_minute > ?
+         LIMIT 1`
+      )
+      .get(targetCustomerId, date, ...BLOCKING_STATUSES, blockedEnd, start);
+    if (selfOverlap) {
+      throw bookingError(409, 'Bạn đã có lịch khác trùng khung giờ này');
+    }
+
+    // Giới hạn số lượng (chỉ khi khách tự đặt, lễ tân đặt hộ không bị giới hạn)
+    if (actor.role === 'CUSTOMER') {
+      const activeHolds = db
+        .prepare(`SELECT COUNT(*) AS c FROM appointments WHERE customer_id = ? AND status = 'HOLD'`)
+        .get(targetCustomerId).c;
+      if (activeHolds >= MAX_ACTIVE_HOLDS) {
+        throw bookingError(
+          429,
+          `Bạn đang có ${activeHolds} lịch giữ chỗ chưa thanh toán cọc. Vui lòng hoàn tất hoặc đợi hết hạn trước khi đặt thêm`
+        );
+      }
+
+      const unpaidUpcoming = db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM appointments
+           WHERE customer_id = ? AND status = 'CONFIRMED' AND payment_mode = 'COUNTER'
+             AND (appointment_date > ? OR (appointment_date = ? AND start_minute > ?))`
+        )
+        .get(targetCustomerId, todayStr, todayStr, nowMinutes).c;
+      if (unpaidUpcoming >= MAX_UNPAID_UPCOMING) {
+        throw bookingError(
+          429,
+          `Bạn đang có ${unpaidUpcoming} lịch sắp tới chưa thanh toán trước. Vui lòng sử dụng hoặc hủy bớt trước khi đặt thêm`
+        );
+      }
+    }
 
     // Find skilled & shift-matching KTVs
     let techQuery = `
