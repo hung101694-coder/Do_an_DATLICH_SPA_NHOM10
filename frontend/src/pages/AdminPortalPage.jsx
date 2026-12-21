@@ -10,6 +10,7 @@ export default function AdminPortalPage() {
   const [tab, setTab] = useState('dashboard');
 
   const [dashboard, setDashboard] = useState(null);
+  const [revenueRange, setRevenueRange] = useState('14d');
   const [services, setServices] = useState([]);
   const [settings, setSettings] = useState(null);
   const [users, setUsers] = useState([]);
@@ -26,9 +27,13 @@ export default function AdminPortalPage() {
   const [warrantyDate, setWarrantyDate] = useState(getDateOffsetStr(1));
   const [warrantyMinute, setWarrantyMinute] = useState(600);
   const [newUser, setNewUser] = useState({ full_name: '', email: '', phone: '', role: 'TECHNICIAN', specialty: '' });
+  
 
+  function loadDashboard(range = revenueRange) {
+    apiFetch(`/admin/dashboard?range=${range}`).then(setDashboard).catch(() => {});
+  }
   function loadAll() {
-    apiFetch('/admin/dashboard').then(setDashboard).catch(() => {});
+    loadDashboard();
     apiFetch('/services?includeInactive=true').then((d) => setServices(d.services || [])).catch(() => {});
     apiFetch('/admin/settings').then((d) => setSettings(d.settings)).catch(() => {});
     apiFetch('/admin/users').then((d) => setUsers(d.users || [])).catch(() => {});
@@ -248,7 +253,7 @@ export default function AdminPortalPage() {
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="lotus-card p-5">
-              <div className="text-xs text-[#4F5952]">Doanh thu ròng</div>
+              <div className="text-xs text-[#4F5952]">Doanh thu ròng từ trước đến nay</div>
               <div className="text-2xl font-bold text-[#1B4332] mt-1">{formatVnd(dashboard.kpis.netRevenue)}</div>
               <div className="text-[11px] text-emerald-700 mt-1">Tổng thu {formatVnd(dashboard.kpis.grossInflow)}</div>
             </div>
@@ -271,7 +276,27 @@ export default function AdminPortalPage() {
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             <div className="lg:col-span-7 lotus-card p-5">
-              <h3 className="font-bold text-[#1B4332] mb-4">Biểu đồ dòng tiền thu theo ngày</h3>
+                            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <h3 className="font-bold text-[#1B4332]">
+                  {revenueRange === '12m' ? 'Dòng tiền ròng theo tháng (thu − hoàn)' : 'Dòng tiền ròng theo ngày (thu − hoàn)'}
+                </h3>
+                <select
+                  value={revenueRange}
+                  onChange={(e) => {
+                    setRevenueRange(e.target.value);
+                    loadDashboard(e.target.value);
+                  }}
+                  className="px-3 py-1.5 text-xs rounded-lg border border-[#E6DCCD] bg-[#FAF6F0]"
+                >
+                  <option value="14d">14 ngày gần nhất</option>
+                  <option value="30d">30 ngày gần nhất</option>
+                  <option value="90d">90 ngày gần nhất</option>
+                  <option value="12m">12 tháng gần nhất</option>
+                </select>
+              </div>
+              <div className="text-xs text-[#4F5952] mb-2">
+                Tổng trong khoảng đang xem: <strong>{formatVnd(dashboard.periodNetRevenue ?? 0)}</strong>
+              </div>
               <div className="h-64">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={dashboard.dailyRevenue}>
@@ -279,7 +304,8 @@ export default function AdminPortalPage() {
                     <XAxis dataKey="date" tick={{ fontSize: 11 }} />
                     <YAxis tick={{ fontSize: 11 }} />
                     <Tooltip formatter={(val) => formatVnd(val)} />
-                    <Bar dataKey="net_revenue" name="Doanh thu ròng" fill="#1B4332" radius={[6, 6, 0, 0]} />
+                    <Bar dataKey="inflow" name="Thu" fill="#1B4332" radius={[6, 6, 0, 0]} />
+<Bar dataKey="refunded" name="Hoàn" fill="#B45309" radius={[6, 6, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
