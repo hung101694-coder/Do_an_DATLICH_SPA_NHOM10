@@ -23,6 +23,26 @@ import {
 } from '../services/appointmentService.js';
 import { getAllSettings } from '../services/settingsService.js';
 
+function canViewHealthDeclaration(user, appt) {
+  if (!user || !appt) return false;
+  if (user.role === 'CUSTOMER') return appt.customer_id === user.id;
+  if (user.role === 'TECHNICIAN') {
+    if (appt.technician_id !== user.id) return false;
+    const today = new Date();
+    const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    if (['CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS'].includes(appt.status)) {
+      return appt.appointment_date >= todayStr;
+    }
+    if (['COMPLETED', 'CUSTOMER_CONFIRMED', 'PAID'].includes(appt.status) && appt.completed_at) {
+      const completedMs = new Date(appt.completed_at.replace(' ', 'T')).getTime();
+      return !Number.isNaN(completedMs) && Date.now() - completedMs <= 24 * 3600 * 1000;
+    }
+    return false;
+  }
+  // RECEPTIONIST & ADMIN không xem dữ liệu sức khỏe chi tiết theo cam kết form đặt lịch (FR-07 / NFR-02)
+  return false;
+}
+
 const router = Router();
 
 router.get('/slots', (req, res, next) => {
@@ -93,7 +113,11 @@ router.get('/', authenticate, (req, res) => {
   }
 
   sql += ' ORDER BY a.appointment_date DESC, a.start_minute DESC, a.id DESC';
-  const rows = db.prepare(sql).all(...params);
+  const rows = db.prepare(sql).all(...params).map((row) => {
+    if (canViewHealthDeclaration(req.user, row)) return row;
+    const { health_declaration_json, ...safeRow } = row;
+    return safeRow;
+  });
   res.json({ appointments: rows });
 });
 
@@ -144,11 +168,16 @@ router.get('/:id', authenticate, async (req, res) => {
     canReview = diffDays <= reviewWindowDays;
   }
 
+  const allowHealth = canViewHealthDeclaration(req.user, appt);
+  const { health_declaration_json, ...safeAppt } = appt;
+
   res.json({
-    appointment: {
-      ...appt,
-      health_declaration: JSON.parse(appt.health_declaration_json || '{}')
-    },
+    appointment: allowHealth
+      ? {
+          ...appt,
+          health_declaration: JSON.parse(appt.health_declaration_json || '{}')
+        }
+      : safeAppt,
     payments,
     review,
     complaint,

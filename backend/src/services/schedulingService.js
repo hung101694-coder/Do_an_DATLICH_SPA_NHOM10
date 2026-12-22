@@ -3,6 +3,7 @@ import { db, withTransaction } from '../db/index.js';
 import { getAllSettings } from './settingsService.js';
 import { logAudit } from './auditService.js';
 import { createNotification } from './notificationService.js';
+import { syncPackageStatuses } from './packageService.js';
 
 export const BLOCKING_STATUSES = [
   'HOLD',
@@ -94,6 +95,7 @@ function getDayOfWeek(dateStr) {
  */
 export function getAvailableSlots({ serviceId, date, technicianId = null, ignorePast = false }) {
   expireOverdueHolds();
+  syncPackageStatuses();
 
   const service = db.prepare('SELECT * FROM services WHERE id = ? AND is_active = 1').get(Number(serviceId));
   if (!service) {
@@ -325,6 +327,7 @@ export async function createAppointmentHold(payload, actor) {
   const dow = getDayOfWeek(date);
 
   expireOverdueHolds();
+  syncPackageStatuses();
 
   const created = withTransaction(() => {
     const service = db.prepare('SELECT * FROM services WHERE id = ? AND is_active = 1').get(Number(serviceId));

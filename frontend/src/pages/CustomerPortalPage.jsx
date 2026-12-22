@@ -422,7 +422,10 @@ export default function CustomerPortalPage() {
                     {c.warranty_booking_code && ` • Mã lịch bảo hành: ${c.warranty_booking_code}`}
                   </div>
                 )}
-                {['APPROVED', 'WARRANTY_BOOKED'].includes(c.status) && !c.customer_confirmed && (
+                {(c.status === 'WARRANTY_BOOKED' ||
+                  c.status === 'REJECTED' ||
+                  (c.status === 'APPROVED' && ['PARTIAL_REFUND', 'GIFT_SESSION'].includes(c.resolution_type))) &&
+                  !c.customer_confirmed && (
                   <button
                     onClick={() => confirmComplaintResolved(c)}
                     className="btn-primary px-4 py-1.5 rounded-lg text-xs font-semibold"

@@ -2,7 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { db, withTransaction } from '../db/index.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
-import { getAllSettings, getSettingsDetailed, updateSettings } from '../services/settingsService.js';
+import { getAllSettings, getAllSettingsSafe, getSettingsDetailed, updateSettings } from '../services/settingsService.js';
 import { sendTelegramMessage } from '../services/notificationService.js';
 import { logAudit } from '../services/auditService.js';
 
@@ -171,14 +171,18 @@ router.get('/dashboard', (req, res) => {
 
 router.get('/settings', (_req, res) => {
   res.json({
-    settings: getAllSettings(),
+    settings: getAllSettingsSafe(),
     detailed: getSettingsDetailed()
   });
 });
 
-router.put('/settings', (req, res) => {
-  const settings = updateSettings(req.body || {}, req.user);
-  res.json({ settings });
+router.put('/settings', (req, res, next) => {
+  try {
+    const settings = updateSettings(req.body || {}, req.user);
+    res.json({ settings });
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.post('/settings/test-telegram', async (req, res) => {

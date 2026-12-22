@@ -1,12 +1,21 @@
 import { db } from '../db/index.js';
 import { getAllSettings } from './settingsService.js';
+import { logAudit } from './auditService.js';
+
+export function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
 
 export async function sendTelegramMessage(text) {
   const settings = getAllSettings();
-  const token = (settings.telegram_bot_token || '').trim();
-  const chatId = (settings.telegram_chat_id || '').trim();
+  const token = (process.env.TELEGRAM_BOT_TOKEN || settings.telegram_bot_token || '').trim();
+  const chatId = (process.env.TELEGRAM_CHAT_ID || settings.telegram_chat_id || '').trim();
   if (!token || !chatId) {
-    return { sent: false, reason: 'Chưa cấu hình Telegram Bot Token hoặc Chat ID' };
+    return { sent: false, skipped: true, reason: 'Chưa cấu hình Telegram Bot Token hoặc Chat ID' };
   }
 
   try {
@@ -20,10 +29,16 @@ export async function sendTelegramMessage(text) {
       }),
       signal: AbortSignal.timeout(5000)
     });
-    const data = await resp.json();
-    return { sent: Boolean(data.ok), data };
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) {
+      const reason = data?.description || `Telegram HTTP ${resp.status}`;
+      console.error('[Telegram] Gửi thông báo thất bại:', reason);
+      return { sent: false, skipped: false, reason, data };
+    }
+    return { sent: true, skipped: false, data };
   } catch (err) {
-    return { sent: false, reason: err.message };
+    console.error('[Telegram] Lỗi kết nối Telegram API:', err.message);
+    return { sent: false, skipped: false, reason: err.message };
   }
 }
 
@@ -42,12 +57,38 @@ export function createNotification({
   `).run(channel, recipientRole, recipientUserId, title, message, bookingCode);
 
   if (pushTelegram) {
-    const tgText = `<b>[Sen Việt Spa] ${title}</b>\n${message}${bookingCode ? `\nMã lịch: <code>${bookingCode}</code>` : ''}`;
-    sendTelegramMessage(tgText).then((res) => {
-      if (res.sent) {
-        db.prepare('UPDATE notifications SET telegram_sent = 1 WHERE id = ?').run(info.lastInsertRowid);
-      }
-    }).catch(() => {});
+    const safeTitle = escapeHtml(title);
+    const safeMessage = escapeHtml(message);
+    const safeCode = escapeHtml(bookingCode);
+    const tgText = `<b>[Sen Việt Spa] ${safeTitle}</b>\n${safeMessage}${safeCode ? `\nMã lịch: <code>${safeCode}</code>` : ''}`;
+    sendTelegramMessage(tgText)
+      .then((res) => {
+        if (res.sent) {
+          db.prepare('UPDATE notifications SET telegram_sent = 1 WHERE id = ?').run(info.lastInsertRowid);
+        } else if (!res.skipped) {
+          logAudit({
+            actor: null,
+            action: 'TELEGRAM_SEND_FAILED',
+            entityType: 'NOTIFICATION',
+            entityId: String(info.lastInsertRowid),
+            detail: { title, bookingCode, reason: res.reason }
+          });
+        }
+      })
+      .catch((err) => {
+        console.error('[Telegram] Lỗi bất ngờ khi gửi thông báo:', err.message);
+        try {
+          logAudit({
+            actor: null,
+            action: 'TELEGRAM_SEND_FAILED',
+            entityType: 'NOTIFICATION',
+            entityId: String(info.lastInsertRowid),
+            detail: { title, bookingCode, reason: err.message }
+          });
+        } catch {
+          // ignore secondary audit error
+        }
+      });
   }
 
   return info.lastInsertRowid;

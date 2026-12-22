@@ -236,7 +236,8 @@ CREATE TABLE IF NOT EXISTS complaints (
   customer_confirmed_at TEXT,
   first_responded_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  CHECK (inspector_technician_id IS NULL OR inspector_technician_id <> original_technician_id)
 );
 
 CREATE TABLE IF NOT EXISTS audit_logs (

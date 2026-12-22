@@ -153,12 +153,14 @@ export default function TechnicianPortalPage() {
               </div>
 
               <div className="flex flex-wrap gap-2 shrink-0">
-                <button
-                  onClick={() => viewCustomerProfile(a.customer_id)}
-                  className="px-3 py-1.5 rounded-lg border border-[#1B4332] text-[#1B4332] text-xs font-medium hover:bg-[#E6F0EA] inline-flex items-center gap-1"
-                >
-                  <FileText className="w-3.5 h-3.5" /> Hồ sơ an toàn khách
-                </button>
+                {['CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS', 'COMPLETED', 'CUSTOMER_CONFIRMED', 'PAID'].includes(a.status) && (
+                  <button
+                    onClick={() => viewCustomerProfile(a.customer_id)}
+                    className="px-3 py-1.5 rounded-lg border border-[#1B4332] text-[#1B4332] text-xs font-medium hover:bg-[#E6F0EA] inline-flex items-center gap-1"
+                  >
+                    <FileText className="w-3.5 h-3.5" /> Hồ sơ an toàn khách
+                  </button>
+                )}
 
                 {a.status === 'CHECKED_IN' && (
                   <>

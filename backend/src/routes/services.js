@@ -3,6 +3,7 @@ import { db } from '../db/index.js';
 import { authenticate, optionalAuth, requireRole } from '../middleware/auth.js';
 import { getAllSettings } from '../services/settingsService.js';
 import { logAudit } from '../services/auditService.js';
+import { maskCustomerName } from './reviews.js';
 
 const router = Router();
 
@@ -60,7 +61,10 @@ router.get('/:id', (req, res) => {
 
   res.json({
     service: formatServiceRow(row, minReviews),
-    reviews
+    reviews: reviews.map((r) => ({
+      ...r,
+      customer_name: maskCustomerName(r.customer_name)
+    }))
   });
 });
 

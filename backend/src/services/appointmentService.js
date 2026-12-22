@@ -2,6 +2,7 @@
 import { getAllSettings } from './settingsService.js';
 import { logAudit } from './auditService.js';
 import { createNotification } from './notificationService.js';
+import { syncPackageStatuses } from './packageService.js';
 import {
   BLOCKING_STATUSES,
   expireOverdueHolds,
@@ -510,6 +511,9 @@ export function markNoShow(id, actor) {
       entityId: appt.booking_code,
       detail: { forfeitedDeposit: appt.deposit_paid }
     });
+    if (appt.customer_package_id) {
+      syncPackageStatuses();
+    }
     return getAppointmentById(appt.id);
   });
 }
@@ -609,6 +613,10 @@ export function ktvCompleteSession(id, { sessionNotes = '' }, actor) {
       detail: { sessionNotes }
     });
 
+    if (appt.customer_package_id) {
+      syncPackageStatuses();
+    }
+
     createNotification({
       channel: 'CUSTOMER_REMINDER',
       recipientRole: 'CUSTOMER',
@@ -665,6 +673,10 @@ export function customerConfirmCompletion(id, actor) {
       entityId: appt.booking_code,
       detail: { autoPaid, nextStatus }
     });
+
+    if (appt.customer_package_id) {
+      syncPackageStatuses();
+    }
 
     return getAppointmentById(appt.id);
   });

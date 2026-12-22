@@ -59,16 +59,24 @@ export default function ReceptionPortalPage() {
     }
   }
 
-  async function terminatePackage(cpId) {
+  async function terminatePackage(cp) {
+    const ok = window.confirm(
+      `Xác nhận DỪNG GÓI liệu trình ${cp.package_code} của khách ${cp.customer_name}?\n\n` +
+        `• Toàn bộ lịch hẹn sắp tới chưa làm thuộc gói này sẽ bị HỦY tự động.\n` +
+        `• Chỉ tính các buổi thực sự đã làm theo giá lẻ, khoản hoàn tiền hoặc thu bù sẽ được ghi thẳng vào bảng Thanh toán.\n` +
+        `• Thao tác này không thể hoàn tác.`
+    );
+    if (!ok) return;
+
     try {
-      const res = await apiFetch(`/packages/enrollments/${cpId}/terminate`, { method: 'POST' });
+      const res = await apiFetch(`/packages/enrollments/${cp.id}/terminate`, { method: 'POST' });
       const s = res.settlement;
       showToast(
-        `Đã tất toán gói ${s.packageCode}: Đã dùng ${s.usedSessions} buổi (${formatVnd(s.usedRetailValue)}). ${
+        `Đã tất toán gói ${s.packageCode}: Đã dùng ${s.usedSessions} buổi (${formatVnd(s.usedRetailValue)}), hủy ${s.cancelledAppointmentsCount || 0} lịch chưa làm. ${
           s.refundToCustomer > 0
-            ? `Hoàn khách ${formatVnd(s.refundToCustomer)}`
+            ? `Đã ghi hoàn khách ${formatVnd(s.refundToCustomer)}`
             : s.extraDueFromCustomer > 0
-              ? `Khách bù thêm ${formatVnd(s.extraDueFromCustomer)}`
+              ? `Đã ghi thu bù ${formatVnd(s.extraDueFromCustomer)}`
               : 'Đã cân bằng'
         }`,
         'info'
@@ -330,7 +338,7 @@ export default function ReceptionPortalPage() {
 
               {cp.status === 'ACTIVE' && (
                 <button
-                  onClick={() => terminatePackage(cp.id)}
+                  onClick={() => terminatePackage(cp)}
                   className="text-xs text-rose-700 underline hover:text-rose-900"
                 >
                   Dừng gói giữa chừng & Tính hoàn/bù theo giá lẻ (Bảng 1.4)
