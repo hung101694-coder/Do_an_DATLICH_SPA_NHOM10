@@ -45,6 +45,19 @@ function canViewHealthDeclaration(user, appt) {
 
 const router = Router();
 
+// Lớp chặn chung (FR-07 / NFR-02): mọi phản hồi có `appointment` đều phải lọc hồ sơ sức khỏe
+// nếu người gọi không có quyền xem. Áp dụng cho cả API thao tác (tạo, xác nhận cọc, check-in...).
+router.use((req, res, next) => {
+  const sendJson = res.json.bind(res);
+  res.json = (body) => {
+    const appt = body?.appointment;
+    if (!appt || canViewHealthDeclaration(req.user, appt)) return sendJson(body);
+    const { health_declaration_json, health_declaration, ...safeAppt } = appt;
+    return sendJson({ ...body, appointment: safeAppt });
+  };
+  next();
+});
+
 router.get('/slots', (req, res, next) => {
   try {
     const { serviceId, date, technicianId, ignorePast } = req.query;

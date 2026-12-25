@@ -83,7 +83,6 @@ export function ensureSeeded({ forceReset = false } = {}) {
       ['vietqr_bank_id', 'MB', 'Mã ngân hàng VietQR (VD: MB, VCB, TCB)'],
       ['vietqr_account_no', '0987654321', 'Số tài khoản nhận cọc Sen Việt Spa'],
       ['vietqr_account_name', 'SEN VIET SPA', 'Tên chủ tài khoản nhận cọc'],
-      ['telegram_bot_token', '', 'Telegram Bot Token nhận thông báo nội bộ (tùy chọn)'],
       ['telegram_chat_id', '', 'Telegram Chat ID nhóm lễ tân / quản lý (tùy chọn)']
     ];
 

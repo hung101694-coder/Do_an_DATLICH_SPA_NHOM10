@@ -51,9 +51,10 @@ export default function AdminPortalPage() {
   async function saveSettings(e) {
     e.preventDefault();
     try {
+      const { telegram_bot_token, ...editableSettings } = settings;
       const res = await apiFetch('/admin/settings', {
         method: 'PUT',
-        body: JSON.stringify(settings)
+        body: JSON.stringify(editableSettings)
       });
       setSettings(res.settings);
       showToast('Đã lưu cấu hình luật tư vấn & chính sách spa!', 'success');
@@ -491,8 +492,9 @@ export default function AdminPortalPage() {
                 <input type="text" value={settings.vietqr_account_no || ''} onChange={(e) => setSettings({ ...settings, vietqr_account_no: e.target.value })} className="w-full px-3 py-2 rounded-xl border border-[#E6DCCD] bg-[#FAF6F0]" />
               </div>
               <div>
-                <label className="font-semibold block mb-1">Telegram Bot Token (tùy chọn)</label>
-                <input type="text" value={settings.telegram_bot_token || ''} onChange={(e) => setSettings({ ...settings, telegram_bot_token: e.target.value })} placeholder="123456:ABC-DEF..." className="w-full px-3 py-2 rounded-xl border border-[#E6DCCD] bg-[#FAF6F0]" />
+                <label className="font-semibold block mb-1">Telegram Bot Token (chỉ cấu hình trong Backend .env)</label>
+                <input type="text" value={settings.telegram_bot_token || 'Chưa cấu hình'} readOnly className="w-full px-3 py-2 rounded-xl border border-[#E6DCCD] bg-[#F1EEE8] text-[#68736B]" />
+                <p className="text-[11px] text-[#68736B]">Vì lý do bảo mật, token không được lưu trong cơ sở dữ liệu hoặc chỉnh sửa tại đây. Hãy đặt TELEGRAM_BOT_TOKEN trong file backend/.env rồi khởi động lại Backend.</p>
               </div>
               <div>
                 <label className="font-semibold block mb-1">Telegram Chat ID nhóm nội bộ</label>

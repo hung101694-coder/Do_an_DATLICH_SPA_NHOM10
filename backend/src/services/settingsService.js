@@ -18,7 +18,6 @@ const STRING_KEYS = new Set([
   'vietqr_bank_id',
   'vietqr_account_no',
   'vietqr_account_name',
-  'telegram_bot_token',
   'telegram_chat_id'
 ]);
 
@@ -41,6 +40,8 @@ export function getAllSettings() {
   const rows = db.prepare('SELECT key, value, description, updated_at FROM system_settings').all();
   const result = {};
   for (const r of rows) {
+    // Telegram Bot Token chỉ được đọc từ biến môi trường, không đọc từ SQLite.
+    if (r.key === 'telegram_bot_token') continue;
     if (Object.prototype.hasOwnProperty.call(NUMERIC_RULES, r.key)) {
       result[r.key] = Number(r.value);
     } else if (r.key === 'consultation_weights') {
@@ -104,6 +105,8 @@ export function validateSettingsUpdates(updates) {
         throw badRequest(`Giá trị cấu hình "${key}" phải nằm trong khoảng ${rule.min} đến ${rule.max}`);
       }
       cleaned[key] = num;
+    } else if (key === 'telegram_bot_token') {
+      throw badRequest('Không lưu Telegram Bot Token trong cơ sở dữ liệu. Hãy cấu hình TELEGRAM_BOT_TOKEN trong file .env của Backend.');
     } else if (key === 'consultation_weights') {
       if (!val || typeof val !== 'object' || Array.isArray(val)) {
         throw badRequest('Trọng số tư vấn phải là đối tượng hợp lệ');

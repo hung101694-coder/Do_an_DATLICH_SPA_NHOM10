@@ -65,7 +65,7 @@ router.get('/', authenticate, (req, res) => {
   res.json({ complaints: db.prepare(sql).all(...params) });
 });
 
-router.post('/', authenticate, (req, res) => {
+router.post('/', authenticate, requireRole('CUSTOMER'), (req, res) => {
   const { appointmentId, description, severity = 'MEDIUM', photoUrl = '' } = req.body || {};
   if (!appointmentId || !description?.trim()) {
     return res.status(400).json({ error: 'Vui lòng chọn lịch hẹn gốc và mô tả nội dung khiếu nại' });
@@ -155,11 +155,12 @@ router.patch('/:id/assign-inspector', authenticate, requireRole('ADMIN', 'RECEPT
 
   db.prepare(`
     UPDATE complaints
-    SET inspector_technician_id = ?, status = 'INSPECTING',
+    SET inspection_notes = CASE WHEN inspector_technician_id = ? THEN inspection_notes ELSE '' END,
+        inspector_technician_id = ?, status = 'INSPECTING',
         first_responded_at = COALESCE(first_responded_at, datetime('now','localtime')),
         updated_at = datetime('now','localtime')
     WHERE id = ?
-  `).run(inspectorId, id);
+  `).run(inspectorId, inspectorId, id);
 
   logAudit({
     actor: req.user,
@@ -234,11 +235,14 @@ router.patch('/:id/approve', authenticate, requireRole('ADMIN'), (req, res) => {
       const complaint = db.prepare('SELECT * FROM complaints WHERE id = ?').get(id);
       if (!complaint) throw httpError(404, 'Không tìm thấy phiếu khiếu nại');
 
-      if (!['OPEN', 'INSPECTING'].includes(complaint.status)) {
+      if (complaint.status !== 'INSPECTING') {
         throw httpError(
           400,
-          `Phiếu khiếu nại đang ở trạng thái ${complaint.status}, không thể duyệt lại hoặc lùi trạng thái`
+          `Chỉ được duyệt khiếu nại sau khi KTV kiểm tra (trạng thái hiện tại: ${complaint.status})`
         );
+      }
+      if (!String(complaint.inspection_notes || '').trim()) {
+        throw httpError(400, 'KTV phải gửi kết quả kiểm tra trước khi Admin duyệt phương án xử lý');
       }
 
       const origAppt = db.prepare('SELECT * FROM appointments WHERE id = ?').get(complaint.appointment_id);
@@ -264,7 +268,7 @@ router.patch('/:id/approve', authenticate, requireRole('ADMIN'), (req, res) => {
 
         const baseAmount = Math.max(origAppt.total_amount || 0, origAppt.deposit_paid || 0, service.price || 0);
         const maxRefundable = Math.max(0, baseAmount - (origAppt.refund_amount || 0));
-        if (maxRefundable > 0 && refundAmt > maxRefundable) {
+        if (refundAmt > maxRefundable) {
           throw httpError(
             400,
             `Số tiền hoàn (${refundAmt.toLocaleString('vi-VN')}đ) vượt quá mức tối đa có thể hoàn (${maxRefundable.toLocaleString('vi-VN')}đ)`
@@ -334,6 +338,14 @@ router.patch('/:id/approve', authenticate, requireRole('ADMIN'), (req, res) => {
             ) VALUES (?, ?, ?, 'ONE_TIME', ?, ?, 0, 0, date('now','localtime','+6 months'), 'ACTIVE')`
           )
           .run(giftCode, complaint.customer_id, giftTemplate.id, sessionsCount, sessionsCount);
+
+        // Gói tặng phải có bản ghi đợt thanh toán 0đ để đồng nhất cấu trúc với gói liệu trình thông thường.
+        db.prepare(`
+          INSERT INTO package_installments (
+            customer_package_id, installment_no, percent, amount, due_before_session,
+            status, confirmed_by, paid_at
+          ) VALUES (?, 1, 100, 0, 1, 'PAID', ?, datetime('now','localtime'))
+        `).run(cpInfo.lastInsertRowid, req.user.id);
 
         giftPackage = db.prepare('SELECT * FROM customer_packages WHERE id = ?').get(cpInfo.lastInsertRowid);
       }
@@ -430,6 +442,12 @@ router.post('/:id/warranty-booking', authenticate, requireRole('ADMIN', 'RECEPTI
   const end = start + service.duration_minutes;
   const blockedEnd = end + cleanup;
   const { clean: cleanDate, dow } = parsedDate;
+  const today = new Date();
+  const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const currentMinute = today.getHours() * 60 + today.getMinutes();
+  if (cleanDate < todayStr || (cleanDate === todayStr && start <= currentMinute)) {
+    return res.status(400).json({ error: 'Ngày và giờ bảo hành phải nằm trong tương lai' });
+  }
 
   try {
     const warrantyAppt = withTransaction(() => {
@@ -545,22 +563,21 @@ router.post('/:id/warranty-booking', authenticate, requireRole('ADMIN', 'RECEPTI
       return db.prepare('SELECT * FROM appointments WHERE id = ?').get(info.lastInsertRowid);
     });
 
-    res.status(201).json({ warrantyAppointment: warrantyAppt });
+    // Chỉ Admin/Lễ tân gọi được API này nên không trả hồ sơ sức khỏe về (FR-07 / NFR-02).
+    const { health_declaration_json, ...safeWarrantyAppt } = warrantyAppt;
+    res.status(201).json({ warrantyAppointment: safeWarrantyAppt });
   } catch (err) {
     if (err.status) return res.status(err.status).json({ error: err.message });
     throw err;
   }
 });
 
-router.patch('/:id/customer-confirm', authenticate, (req, res) => {
+router.patch('/:id/customer-confirm', authenticate, requireRole('CUSTOMER'), (req, res) => {
   const id = Number(req.params.id);
   const complaint = db.prepare('SELECT * FROM complaints WHERE id = ?').get(id);
   if (!complaint) return res.status(404).json({ error: 'Không tìm thấy phiếu khiếu nại' });
 
-  if (req.user.role === 'TECHNICIAN') {
-    return res.status(403).json({ error: 'KTV không có quyền xác nhận đóng phiếu khiếu nại' });
-  }
-  if (req.user.role === 'CUSTOMER' && complaint.customer_id !== req.user.id) {
+  if (complaint.customer_id !== req.user.id) {
     return res.status(403).json({ error: 'Không có quyền xác nhận phiếu này' });
   }
 
