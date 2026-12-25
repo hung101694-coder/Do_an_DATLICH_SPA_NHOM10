@@ -54,39 +54,51 @@ async function run() {
 
   console.log('=== P0-3: BÍ MẬT, TELEGRAM HTML ESCAPE & VALIDATION CẤU HÌNH ===');
 
-  // 1. Telegram token masked in API response and redacted in audit_logs
+  // 1. Telegram token chỉ được cấu hình qua ENV, không được lưu vào SQLite.
   const secretToken = '123456789:ABCDEF_SUPER_SECRET_TOKEN_9999';
   const secretChat = '-1009876543210';
-  const saveTg = await api('/admin/settings', {
+  process.env.TELEGRAM_BOT_TOKEN = secretToken;
+  const rejectedTokenSave = await api('/admin/settings', {
     method: 'PUT',
     token: admin.token,
-    body: { telegram_bot_token: secretToken, telegram_chat_id: secretChat }
+    body: { telegram_bot_token: secretToken }
   });
-  assert.equal(saveTg.status, 200);
-  assert.equal(saveTg.data.settings.telegram_bot_token, '***9999');
-  assert.equal(saveTg.data.settings.telegram_chat_id, '***3210');
+  assert.equal(rejectedTokenSave.status, 400, 'API must reject storing Telegram token in DB');
+
+  const saveChat = await api('/admin/settings', {
+    method: 'PUT',
+    token: admin.token,
+    body: { telegram_chat_id: secretChat }
+  });
+  assert.equal(saveChat.status, 200);
+  assert.equal(saveChat.data.settings.telegram_bot_token, '***9999');
+  assert.equal(saveChat.data.settings.telegram_chat_id, '***3210');
 
   const getTg = await api('/admin/settings', { token: admin.token });
   assert.equal(getTg.data.settings.telegram_bot_token, '***9999');
   assert.ok(!JSON.stringify(getTg.data).includes(secretToken), 'Raw token must NEVER appear in GET /admin/settings');
+  assert.equal(
+    db.prepare(`SELECT value FROM system_settings WHERE key = 'telegram_bot_token'`).get(),
+    undefined,
+    'Telegram token must not exist in SQLite'
+  );
 
-  // Round-trip save from UI with masked token must NOT overwrite the real stored token
+  // Round-trip save from UI excludes the read-only masked token.
+  const { telegram_bot_token, ...editableSettings } = getTg.data.settings;
   const roundTrip = await api('/admin/settings', {
     method: 'PUT',
     token: admin.token,
-    body: { ...getTg.data.settings, hold_minutes: 20 }
+    body: { ...editableSettings, hold_minutes: 20 }
   });
   assert.equal(roundTrip.status, 200);
-  const rawStored = db.prepare(`SELECT value FROM system_settings WHERE key = 'telegram_bot_token'`).get();
-  assert.equal(rawStored.value, secretToken, 'Masked placeholder from UI must not overwrite real token');
 
   const allSettingLogs = db.prepare(`SELECT detail_json FROM audit_logs WHERE action = 'UPDATE_SETTINGS' ORDER BY id ASC`).all();
   assert.ok(allSettingLogs.length >= 2);
   for (const row of allSettingLogs) {
     assert.ok(!row.detail_json.includes(secretToken), 'Raw token must NEVER appear in audit_logs');
   }
-  assert.ok(allSettingLogs[0].detail_json.includes('[REDACTED]'));
-  console.log('[PASS] P0-3.1: Token & Chat ID được che trong API và [REDACTED] trong audit_logs.');
+  assert.ok(allSettingLogs.every((row) => !row.detail_json.includes(secretToken)));
+  console.log('[PASS] P0-3.1: Token chỉ lấy từ ENV, không lưu SQLite và không xuất hiện trong API/audit_logs.');
 
   // 2. escapeHtml protects Telegram HTML parse_mode
   assert.equal(escapeHtml('Khách <script> & "test" > ok'), 'Khách &lt;script&gt; &amp; &quot;test&quot; &gt; ok');
@@ -237,7 +249,7 @@ async function run() {
     body: { resolutionType: 'PARTIAL_REFUND', extraCost: 100000, resolutionNote: 'Hoàn 100.000đ' }
   });
   assert.equal(appr2.status, 200);
-  const refundPay = db.prepare(`SELECT * FROM payments WHERE reference_code = ? AND type = 'REFUND'`).get(c2.ticket_code);
+  const refundPay = db.prepare(`SELECT * FROM payments WHERE reference_code = ? AND type = 'REFUND'`).get(`REFUND-${c2.ticket_code}`);
   assert.ok(refundPay && refundPay.amount === 100000, 'PARTIAL_REFUND must record REFUND row in payments');
   // Customer can close APPROVED PARTIAL_REFUND ticket directly
   const closed2 = await api(`/complaints/${c2.id}/customer-confirm`, { method: 'PATCH', token: cust1.token });

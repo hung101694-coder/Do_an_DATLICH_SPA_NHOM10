@@ -121,7 +121,7 @@ try {
   });
   assert.equal(cApproveGift.status, 200, JSON.stringify(cApproveGift.data));
   assert.ok(cApproveGift.data.giftPackage, 'GIFT_SESSION must create giftPackage');
-  assert.match(cApproveGift.data.giftPackage.package_code, /^TANG-/);
+  assert.match(cApproveGift.data.giftPackage.package_code, /^GIFT-/);
   assert.equal(cApproveGift.data.giftPackage.remaining_sessions, 1);
   assert.equal(cApproveGift.data.giftPackage.total_price, 0);
 
@@ -246,14 +246,17 @@ try {
     body: { consultation_weights: { skinType: 50, goal: 50, budget: 10, duration: 0, rating: 0 } }
   });
   assert.equal(badSet3.status, 400);
+  process.env.TELEGRAM_BOT_TOKEN = '999999:SECRET_TOKEN_XYZ';
   const saveTg = await req('PUT', '/admin/settings', {
     token: admin.token,
     body: { telegram_bot_token: '999999:SECRET_TOKEN_XYZ', telegram_chat_id: '-100123456' }
   });
-  assert.equal(saveTg.status, 200);
-  assert.equal(saveTg.data.settings.telegram_bot_token, '***_XYZ');
+  assert.equal(saveTg.status, 400, 'API must reject storing Telegram token in SQLite');
+  const safeTg = await req('GET', '/admin/settings', { token: admin.token });
+  assert.equal(safeTg.data.settings.telegram_bot_token, '***_XYZ');
   const leakLog = db.prepare(`SELECT * FROM audit_logs WHERE detail_json LIKE '%SECRET_TOKEN_XYZ%'`).all();
   assert.equal(leakLog.length, 0, 'Telegram token must never appear in audit_logs');
+  assert.equal(db.prepare(`SELECT 1 FROM system_settings WHERE key = 'telegram_bot_token'`).get(), undefined);
   console.log('  OK: Settings validation & Telegram secret redaction + HTML escape');
 
   console.log('=== [6] Đánh giá: ẩn tên & booking_code công khai, chặn Admin tự gửi ===');

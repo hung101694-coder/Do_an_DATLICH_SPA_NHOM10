@@ -12,7 +12,7 @@ export function escapeHtml(value) {
 
 export async function sendTelegramMessage(text) {
   const settings = getAllSettings();
-  const token = (process.env.TELEGRAM_BOT_TOKEN || settings.telegram_bot_token || '').trim();
+  const token = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
   const chatId = (process.env.TELEGRAM_CHAT_ID || settings.telegram_chat_id || '').trim();
   if (!token || !chatId) {
     return { sent: false, skipped: true, reason: 'Chưa cấu hình Telegram Bot Token hoặc Chat ID' };
