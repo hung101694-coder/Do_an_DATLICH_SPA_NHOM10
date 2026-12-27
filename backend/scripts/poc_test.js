@@ -61,6 +61,17 @@ async function runTests() {
   const ktv1Token = await login('ktv1@senvietspa.vn');
   const cust1Token = await login('khach@senvietspa.vn');
   const cust2Token = await login('khach2@senvietspa.vn');
+    // A7 giới hạn số lịch giữ chỗ và số lịch không cọc mỗi khách. Khách mẫu (@senvietspa.vn) đã có sẵn nhiều lịch từ
+  // dữ liệu seed, nên các bài test dọn bớt trước khi tạo lịch mới. (CSDL của bài test là bản tạm, bị xóa sau khi chạy.)
+  const clearHolds = () => {
+    db.prepare(`UPDATE appointments SET status = 'EXPIRED', hold_expires_at = NULL WHERE status = 'HOLD'`).run();
+    db.prepare(
+      `UPDATE appointments SET status = 'CANCELLED'
+       WHERE status = 'CONFIRMED' AND payment_mode = 'COUNTER'
+         AND customer_id IN (SELECT id FROM users WHERE email LIKE '%@senvietspa.vn')`
+    ).run();
+  };
+
 
   // -------------------------------------------------------------------------
   // PoC 1 (FR-03 / NFR-01): Slot generation speed < 2s & shift boundary check
@@ -164,6 +175,7 @@ async function runTests() {
   // -------------------------------------------------------------------------
   const brDate = futureDateStr(5);
   const create800 = async (startMin) => {
+    clearHolds();
     const res = await api('/appointments', {
       method: 'POST',
       token: cust1Token,
