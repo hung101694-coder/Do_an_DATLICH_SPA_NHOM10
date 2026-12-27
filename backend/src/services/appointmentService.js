@@ -62,6 +62,7 @@ export function getAppointmentById(id) {
     .prepare(
       `SELECT a.*,
               s.name AS service_name, s.code AS service_code, s.duration_minutes, s.category AS service_category,
+              s.contraindications AS service_contraindications,
               c.full_name AS customer_name, c.email AS customer_email, c.phone AS customer_phone,
               t.full_name AS technician_name, t.specialty AS technician_specialty,
               r.name AS room_name, r.code AS room_code
@@ -514,9 +515,15 @@ export function markNoShow(id, actor) {
   });
 }
 
-export function ktvStartSession(id, { safetyConfirmed = true, safetyNote = '', swappedServiceId = null }, actor) {
-  if (!safetyConfirmed) {
+export function ktvStartSession(id, { safetyConfirmed = false, safetyNote = '', swappedServiceId = null } = {}, actor) {
+  if (safetyConfirmed !== true) {
     const err = new Error('KTV phải xác nhận tình trạng khách an toàn trước khi bắt đầu buổi làm');
+    err.status = 400;
+    throw err;
+  }
+  const trimmedSafetyNote = String(safetyNote || '').trim();
+  if (!trimmedSafetyNote) {
+    const err = new Error('Vui lòng nhập ghi chú kiểm tra an toàn trước khi bắt đầu buổi làm');
     err.status = 400;
     throw err;
   }

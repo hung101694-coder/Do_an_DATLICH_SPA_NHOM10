@@ -53,7 +53,7 @@ export default function HomePage() {
             <div className="grid grid-cols-3 gap-4 pt-3 max-w-lg text-xs">
               <div>
                 <div className="text-xl font-bold text-[#C59B5F]">18+</div>
-                <div className="text-[#E6DCCD]/80">Dịch vụ & gói liệu trình</div>
+                <div className="text-[#E6DCCD]/80">Dịch vụ</div>
               </div>
               <div>
                 <div className="text-xl font-bold text-[#C59B5F]">0%</div>
@@ -106,7 +106,7 @@ export default function HomePage() {
             </h2>
           </div>
           <Link to="/services" className="text-sm font-semibold text-[#2D6A4F] hover:text-[#1B4332] inline-flex items-center gap-1">
-            Xem tất cả {services.length} dịch vụ & Gói liệu trình <ArrowRight className="w-4 h-4" />
+            Xem tất cả {services.length} dịch vụ<ArrowRight className="w-4 h-4" />
           </Link>
         </div>
 

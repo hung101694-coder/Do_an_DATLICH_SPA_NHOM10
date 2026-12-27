@@ -57,8 +57,8 @@ router.get('/', authenticate, (req, res) => {
   let sql = `
     SELECT a.*,
            s.name AS service_name, s.code AS service_code, s.duration_minutes, s.category AS service_category,
+           s.contraindications AS service_contraindications,
            c.full_name AS customer_name, c.phone AS customer_phone, c.email AS customer_email,
-           t.full_name AS technician_name,
            r.name AS room_name, r.code AS room_code,
            (SELECT id FROM reviews rv WHERE rv.appointment_id = a.id LIMIT 1) AS review_id
     FROM appointments a

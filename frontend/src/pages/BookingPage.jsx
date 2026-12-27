@@ -1,17 +1,54 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
-import { Calendar, Clock, ShieldCheck, CreditCard, AlertCircle, CheckCircle2, Package } from 'lucide-react';
+import { Calendar, Clock, ShieldCheck, CreditCard, AlertCircle, AlertTriangle, CheckCircle2, Package } from 'lucide-react';
 import { apiFetch } from '../lib/api.js';
-import { SKIN_TYPES, formatVnd, getDateOffsetStr, getTodayDateStr } from '../lib/format.js';
+import { CONTRAINDICATIONS, SKIN_TYPES, formatVnd, getDateOffsetStr, getTodayDateStr, labelFor } from '../lib/format.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import QrDepositModal from '../components/QrDepositModal.jsx';
+
+function parseJsonList(val) {
+  if (Array.isArray(val)) return val;
+  try {
+    return JSON.parse(val || '[]');
+  } catch {
+    return [];
+  }
+}
+
+function getMatchedContraindications(service, decl) {
+  const contras = parseJsonList(service?.contraindications);
+  if (contras.length === 0) return [];
+  const declared = new Set(Array.isArray(decl?.specialConditions) ? decl.specialConditions : []);
+  if (decl?.isPregnant) declared.add('pregnant');
+  if (decl?.skinType === 'sensitive') declared.add('sensitive');
+  if (/retinol|tretinoin|isotretinoin|adapalene|accutane/i.test(decl?.medications || '')) {
+    declared.add('retinol');
+  }
+  return contras.filter((c) => declared.has(c));
+}
+
+function contraLabel(code) {
+  if (code === 'sensitive') return 'Da nhạy cảm';
+  return labelFor(CONTRAINDICATIONS, code);
+}
 
 export default function BookingPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { user } = useAuth();
   const { showToast } = useToast();
+
+  // Đọc prefill 1 lần trước khi effect chạy để tránh /profiles/me ghi đè
+  const prefillRef = useRef(null);
+  if (prefillRef.current === null) {
+    try {
+      const raw = sessionStorage.getItem('senviet_booking_prefill');
+      prefillRef.current = raw ? JSON.parse(raw) : false;
+    } catch {
+      prefillRef.current = false;
+    }
+  }
 
   const [services, setServices] = useState([]);
   const [technicians, setTechnicians] = useState([]);
@@ -29,6 +66,7 @@ export default function BookingPage() {
   const [paymentChoice, setPaymentChoice] = useState('DEFAULT');
   const [skinType, setSkinType] = useState('normal');
   const [allergies, setAllergies] = useState('');
+  const [specialConditions, setSpecialConditions] = useState([]);
   const [isPregnant, setIsPregnant] = useState(false);
   const [medications, setMedications] = useState('');
   const [healthNotes, setHealthNotes] = useState('');
@@ -38,47 +76,67 @@ export default function BookingPage() {
   const [createdModal, setCreatedModal] = useState(null);
 
   useEffect(() => {
+    const pre = prefillRef.current;
+    if (pre) {
+      if (pre.serviceId) setServiceId(String(pre.serviceId));
+      if (pre.skinType) setSkinType(pre.skinType);
+      const initConditions = Array.isArray(pre.specialConditions)
+        ? pre.specialConditions
+        : pre.isPregnant
+          ? ['pregnant']
+          : [];
+      setSpecialConditions(initConditions);
+      setIsPregnant(Boolean(pre.isPregnant) || initConditions.includes('pregnant'));
+      if (pre.healthNotes) setHealthNotes(pre.healthNotes);
+      sessionStorage.removeItem('senviet_booking_prefill');
+    }
+  }, []);
+
+  useEffect(() => {
     apiFetch('/services').then((d) => {
       setServices(d.services || []);
-      if (!searchParams.get('serviceId') && d.services?.length) {
+      const pre = prefillRef.current;
+      if (!searchParams.get('serviceId') && !pre?.serviceId && d.services?.length) {
         setServiceId(String(d.services[0].id));
       }
     });
     apiFetch('/appointments/technicians').then((d) => setTechnicians(d.technicians || []));
     apiFetch('/admin/policy/public').then((p) => setPolicy(p)).catch(() => {});
-
-    // Load prefill from consultation wizard if present
-    try {
-      const raw = sessionStorage.getItem('senviet_booking_prefill');
-      if (raw) {
-        const pre = JSON.parse(raw);
-        if (pre.serviceId) setServiceId(String(pre.serviceId));
-        if (pre.skinType) setSkinType(pre.skinType);
-        if (pre.isPregnant !== undefined) setIsPregnant(Boolean(pre.isPregnant));
-        if (pre.healthNotes) setHealthNotes(pre.healthNotes);
-        sessionStorage.removeItem('senviet_booking_prefill');
-      }
-    } catch {
-      // ignore
-    }
   }, [searchParams]);
 
   useEffect(() => {
     if (!user) return;
     apiFetch('/profiles/me')
       .then((d) => {
-        if (d.profile) {
+        if (!d.profile) return;
+        const pre = prefillRef.current || null;
+        if (!pre?.skinType) {
           setSkinType(d.profile.skin_type || 'normal');
-          setAllergies(d.profile.allergies || '');
-          setIsPregnant(Boolean(d.profile.is_pregnant));
-          setMedications(d.profile.medications || '');
-          setHealthNotes(d.profile.health_notes || '');
-          setConsentGiven(Boolean(d.profile.consent_given));
         }
+        setAllergies(d.profile.allergies || '');
+        setMedications(d.profile.medications || '');
+        if (!pre) {
+          const profPregnant = Boolean(d.profile.is_pregnant);
+          setIsPregnant(profPregnant);
+          setSpecialConditions(profPregnant ? ['pregnant'] : []);
+        }
+        if (!pre?.healthNotes) {
+          setHealthNotes(d.profile.health_notes || '');
+        }
+        setConsentGiven(Boolean(d.profile.consent_given));
       })
       .catch(() => {});
     apiFetch('/packages/my')
-      .then((d) => setMyPackages((d.enrollments || []).filter((e) => e.status === 'ACTIVE' && e.remaining_sessions > 0)))
+      .then((d) =>
+        setMyPackages(
+          (d.enrollments || []).filter(
+            (e) =>
+              e.status === 'ACTIVE' &&
+              e.remaining_sessions > 0 &&
+              String(e.package_code || '').startsWith('GIFT-')
+          )
+        )
+      )
       .catch(() => {});
   }, [user]);
 
@@ -94,9 +152,25 @@ export default function BookingPage() {
       .finally(() => setLoadingSlots(false));
   }, [serviceId, date, technicianId, showToast]);
 
+  function toggleSpecialCondition(val) {
+    setSpecialConditions((prev) => {
+      const next = prev.includes(val) ? prev.filter((c) => c !== val) : [...prev, val];
+      setIsPregnant(next.includes('pregnant'));
+      return next;
+    });
+  }
+
   const selectedService = services.find((s) => String(s.id) === String(serviceId));
   const matchingEnrollments = myPackages.filter((p) => String(p.service_id) === String(serviceId));
   const activePkg = matchingEnrollments.find((p) => String(p.id) === String(customerPackageId));
+
+  const matchedContraindications = getMatchedContraindications(selectedService, {
+    skinType,
+    isPregnant,
+    medications,
+    specialConditions
+  });
+  const hasContraindicationConflict = matchedContraindications.length > 0;
 
   const needsDeposit = !activePkg && selectedService && selectedService.price >= policy.deposit_threshold;
   const depositAmount = !activePkg && selectedService
@@ -116,6 +190,10 @@ export default function BookingPage() {
     }
     if (!selectedSlot) {
       showToast('Vui lòng chọn một khung giờ trống', 'error');
+      return;
+    }
+    if (hasContraindicationConflict) {
+      showToast('Dịch vụ đã chọn chống chỉ định với tình trạng bạn khai báo. Vui lòng đổi dịch vụ an toàn hơn.', 'error');
       return;
     }
     if (!consentGiven) {
@@ -138,6 +216,7 @@ export default function BookingPage() {
             skinType,
             allergies,
             isPregnant,
+            specialConditions,
             medications,
             healthNotes,
             consentGiven: true
@@ -153,7 +232,6 @@ export default function BookingPage() {
       }
     } catch (err) {
       showToast(err.message, 'error');
-      // Refresh slots on conflict
       if (err.status === 409) {
         const qs = new URLSearchParams({ serviceId, date });
         if (technicianId) qs.set('technicianId', technicianId);
@@ -174,7 +252,6 @@ export default function BookingPage() {
       </div>
 
       <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left column: Service, Date, Slots, Health */}
         <div className="lg:col-span-8 space-y-6">
           {/* 1. Service & Package */}
           <div className="lotus-card p-6 space-y-4">
@@ -220,7 +297,7 @@ export default function BookingPage() {
             {matchingEnrollments.length > 0 && (
               <div className="p-3.5 rounded-xl bg-[#E6F0EA] border border-[#2D6A4F]/30">
                 <label className="block text-xs font-semibold text-[#1B4332] mb-1.5 flex items-center gap-1.5">
-                  <Package className="w-4 h-4" /> Sử dụng Gói liệu trình bạn đang có (Phase 2)
+                  <Package className="w-4 h-4" /> Sử dụng buổi tặng (Khiếu nại / Bảo hành)
                 </label>
                 <select
                   value={customerPackageId}
@@ -292,7 +369,7 @@ export default function BookingPage() {
             )}
           </div>
 
-          {/* 3. Health & Safety Declaration (FR-07) */}
+          {/* 3. Health & Safety Declaration (FR-07 & BR-06) */}
           <div className="lotus-card p-6 space-y-4">
             <h2 className="text-lg font-bold text-[#1B4332] flex items-center gap-2">
               <span className="w-6 h-6 rounded-full bg-[#1B4332] text-[#FAF6F0] text-xs flex items-center justify-center">3</span>
@@ -322,7 +399,7 @@ export default function BookingPage() {
                   className="w-full px-3 py-2 text-sm rounded-xl border border-[#E6DCCD] bg-[#FAF6F0]"
                 />
               </div>
-              <div>
+              <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold text-[#4F5952] mb-1">Thuốc / hoạt chất đang dùng</label>
                 <input
                   type="text"
@@ -332,18 +409,48 @@ export default function BookingPage() {
                   className="w-full px-3 py-2 text-sm rounded-xl border border-[#E6DCCD] bg-[#FAF6F0]"
                 />
               </div>
-              <div className="flex items-end pb-1.5">
-                <label className="flex items-center gap-2 text-sm cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={isPregnant}
-                    onChange={(e) => setIsPregnant(e.target.checked)}
-                    className="w-4 h-4 accent-[#1B4332]"
-                  />
-                  <span>Tôi đang mang thai hoặc nghi ngờ mang thai</span>
-                </label>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#4F5952] mb-2">
+                Tình trạng đặc biệt cần đối chiếu chống chỉ định (BR-06)
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {CONTRAINDICATIONS.map((c) => {
+                  const checked = specialConditions.includes(c.value);
+                  return (
+                    <label
+                      key={c.value}
+                      className={`flex items-center gap-2 p-2.5 rounded-xl border text-xs cursor-pointer ${
+                        checked ? 'bg-amber-50 border-amber-400 text-amber-950 font-medium' : 'bg-[#FAF6F0] border-[#E6DCCD]'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleSpecialCondition(c.value)}
+                        className="w-4 h-4 accent-[#1B4332]"
+                      />
+                      <span>{c.label}</span>
+                    </label>
+                  );
+                })}
               </div>
             </div>
+
+            {hasContraindicationConflict && (
+              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-300 text-rose-900 text-xs flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-bold">Cảnh báo chống chỉ định (BR-06): Không thể đặt dịch vụ này</div>
+                  <p className="mt-0.5">
+                    Dịch vụ <strong>{selectedService?.name}</strong> chống chỉ định với:{' '}
+                    <strong>{matchedContraindications.map(contraLabel).join(', ')}</strong>. Vui lòng chọn dịch vụ khác hoặc{' '}
+                    <Link to="/consultation" className="underline font-semibold">dùng Tư vấn tự động</Link> để chọn liệu trình an toàn.
+                  </p>
+                </div>
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-semibold text-[#4F5952] mb-1">Ghi chú thêm cho KTV</label>
@@ -453,7 +560,6 @@ export default function BookingPage() {
               </div>
             )}
 
-            {/* Policy box BR-03 */}
             <div className="p-3 rounded-xl bg-[#F3ECE1] text-[11px] text-[#4F5952] space-y-1">
               <div className="font-semibold text-[#1B4332] flex items-center gap-1">
                 <ShieldCheck className="w-3.5 h-3.5 text-[#2D6A4F]" /> Chính sách đổi / hủy minh bạch (BR-03)
@@ -462,6 +568,13 @@ export default function BookingPage() {
               <div>• Hủy từ {policy.cancel_half_refund_hours}h đến &lt; {policy.cancel_full_refund_hours}h: Hoàn 50% cọc</div>
               <div>• Hủy dưới {policy.cancel_half_refund_hours}h hoặc không đến: Không hoàn cọc</div>
             </div>
+
+            {hasContraindicationConflict && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-300 text-xs text-rose-900 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                <span>Dịch vụ đang chọn trùng chống chỉ định với bản khai sức khỏe. Hãy đổi dịch vụ để tiếp tục.</span>
+              </div>
+            )}
 
             {!user && (
               <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
@@ -474,14 +587,16 @@ export default function BookingPage() {
 
             <button
               type="submit"
-              disabled={submitting || !selectedSlot}
-              className="btn-primary w-full py-3 rounded-xl font-semibold text-sm shadow-md"
+              disabled={submitting || !selectedSlot || hasContraindicationConflict}
+              className="btn-primary w-full py-3 rounded-xl font-semibold text-sm shadow-md disabled:opacity-50"
             >
               {submitting
                 ? 'Đang khóa khung giờ...'
-                : needsDeposit
-                  ? `Giữ chỗ ${policy.hold_minutes} phút & Tạo mã QR`
-                  : 'Xác nhận đặt lịch ngay'}
+                : hasContraindicationConflict
+                  ? 'Không thể đặt do chống chỉ định'
+                  : needsDeposit
+                    ? `Giữ chỗ ${policy.hold_minutes} phút & Tạo mã QR`
+                    : 'Xác nhận đặt lịch ngay'}
             </button>
           </div>
         </div>

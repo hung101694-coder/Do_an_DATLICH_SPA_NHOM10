@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Sparkles, ShieldAlert, CheckCircle2, ArrowRight, RotateCcw, Star, Clock, Info } from 'lucide-react';
 import { apiFetch } from '../lib/api.js';
-import { CONTRAINDICATIONS, GOALS, SKIN_TYPES, formatVnd } from '../lib/format.js';
+import { CONTRAINDICATIONS, GOALS, SKIN_TYPES, formatVnd, labelFor } from '../lib/format.js';
 import { useToast } from '../context/ToastContext.jsx';
 
 const BUDGET_OPTIONS = [
@@ -23,11 +23,12 @@ export default function ConsultationPage() {
   const { showToast } = useToast();
 
   const [step, setStep] = useState(1);
-  const [skinType, setSkinType] = useState('oily');
-  const [goals, setGoals] = useState(['acne']);
+  const [skinType, setSkinType] = useState('');
+  const [goals, setGoals] = useState([]);
   const [specialConditions, setSpecialConditions] = useState([]);
-  const [maxBudget, setMaxBudget] = useState(700000);
-  const [maxDuration, setMaxDuration] = useState(60);
+  const [noSpecialConditions, setNoSpecialConditions] = useState(false);
+  const [maxBudget, setMaxBudget] = useState(undefined);
+  const [maxDuration, setMaxDuration] = useState(null);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
 
@@ -38,12 +39,41 @@ export default function ConsultationPage() {
   }
 
   function toggleCondition(val) {
+    setNoSpecialConditions(false);
     setSpecialConditions((prev) =>
       prev.includes(val) ? prev.filter((c) => c !== val) : [...prev, val]
     );
   }
 
+  function toggleNoCondition() {
+    setSpecialConditions([]);
+    setNoSpecialConditions((prev) => !prev);
+  }
+
+  const canProceed =
+    (step === 1 && Boolean(skinType)) ||
+    (step === 2 && goals.length > 0) ||
+    (step === 3 && (specialConditions.length > 0 || noSpecialConditions)) ||
+    (step === 4 && maxBudget !== undefined) ||
+    (step === 5 && maxDuration !== null);
+
+  function handleNextStep() {
+    if (!canProceed) {
+      if (step === 3) {
+        showToast('Vui lòng chọn tình trạng đặc biệt hoặc tích xác nhận không có tình trạng nào.', 'error');
+      } else {
+        showToast('Vui lòng chọn câu trả lời trước khi tiếp tục.', 'error');
+      }
+      return;
+    }
+    setStep((s) => s + 1);
+  }
+
   async function submitConsultation() {
+    if (!canProceed) {
+      showToast('Vui lòng chọn quỹ thời gian trước khi xem gợi ý.', 'error');
+      return;
+    }
     setLoading(true);
     try {
       const data = await apiFetch('/consultation/recommend', {
@@ -69,13 +99,25 @@ export default function ConsultationPage() {
     const prefill = {
       serviceId: svc.id,
       skinType,
+      specialConditions,
       isPregnant: specialConditions.includes('pregnant'),
       healthNotes: specialConditions.length
-        ? `Tình trạng khai báo khi tư vấn: ${specialConditions.join(', ')}`
+        ? `Tình trạng khai báo khi tư vấn: ${specialConditions.map((c) => labelFor(CONTRAINDICATIONS, c)).join(', ')}`
         : ''
     };
     sessionStorage.setItem('senviet_booking_prefill', JSON.stringify(prefill));
     navigate(`/book?serviceId=${svc.id}`);
+  }
+
+  function resetWizard() {
+    setResult(null);
+    setSkinType('');
+    setGoals([]);
+    setSpecialConditions([]);
+    setNoSpecialConditions(false);
+    setMaxBudget(undefined);
+    setMaxDuration(null);
+    setStep(1);
   }
 
   return (
@@ -95,7 +137,6 @@ export default function ConsultationPage() {
 
       {step <= 5 && (
         <div className="lotus-card p-6 sm:p-8">
-          {/* Progress */}
           <div className="flex items-center justify-between text-xs text-[#4F5952] mb-2">
             <span>Câu hỏi {step} / 5</span>
             <span>{step * 20}%</span>
@@ -132,7 +173,7 @@ export default function ConsultationPage() {
           {step === 2 && (
             <div>
               <h2 className="text-xl font-bold text-[#1B4332] mb-1">2. Mục tiêu chăm sóc bạn mong muốn?</h2>
-              <p className="text-xs text-[#4F5952] mb-4">Chọn tối đa 3 mục tiêu ưu tiên nhất.</p>
+              <p className="text-xs text-[#4F5952] mb-4">Chọn ít nhất 1 và tối đa 3 mục tiêu ưu tiên nhất.</p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {GOALS.map((g) => {
                   const selected = goals.includes(g.value);
@@ -160,7 +201,7 @@ export default function ConsultationPage() {
             <div>
               <h2 className="text-xl font-bold text-[#1B4332] mb-1">3. Bạn có tình trạng đặc biệt nào dưới đây không?</h2>
               <p className="text-xs text-[#4F5952] mb-4">
-                Hệ thống sẽ tự động loại bỏ các dịch vụ chống chỉ định để đảm bảo an toàn tuyệt đối (BR-06).
+                Bắt buộc chọn rõ ít nhất một mục hoặc xác nhận không có tình trạng đặc biệt để hệ thống lọc chống chỉ định chính xác (BR-06).
               </p>
               <div className="space-y-2.5">
                 {CONTRAINDICATIONS.map((c) => {
@@ -182,13 +223,22 @@ export default function ConsultationPage() {
                     </label>
                   );
                 })}
-                <button
-                  type="button"
-                  onClick={() => setSpecialConditions([])}
-                  className="text-xs text-[#2D6A4F] underline mt-2"
+
+                <label
+                  className={`flex items-center gap-3 p-3.5 rounded-xl border cursor-pointer text-sm mt-3 ${
+                    noSpecialConditions
+                      ? 'bg-[#E6F0EA] border-[#1B4332] text-[#1B4332] font-semibold'
+                      : 'bg-white border-dashed border-[#2D6A4F]/50 text-[#1B4332]'
+                  }`}
                 >
-                  Tôi không có tình trạng đặc biệt nào ở trên
-                </button>
+                  <input
+                    type="checkbox"
+                    checked={noSpecialConditions}
+                    onChange={toggleNoCondition}
+                    className="w-4 h-4 accent-[#1B4332]"
+                  />
+                  <span>Tôi xác nhận KHÔNG có tình trạng đặc biệt nào ở trên</span>
+                </label>
               </div>
             </div>
           )}
@@ -250,17 +300,18 @@ export default function ConsultationPage() {
             {step < 5 ? (
               <button
                 type="button"
-                onClick={() => setStep((s) => s + 1)}
-                className="btn-primary px-5 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center gap-1.5"
+                disabled={!canProceed}
+                onClick={handleNextStep}
+                className="btn-primary px-5 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
               >
                 Tiếp theo <ArrowRight className="w-4 h-4" />
               </button>
             ) : (
               <button
                 type="button"
-                disabled={loading}
+                disabled={loading || !canProceed}
                 onClick={submitConsultation}
-                className="btn-gold px-6 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center gap-2"
+                className="btn-gold px-6 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center gap-2 disabled:opacity-50"
               >
                 <Sparkles className="w-4 h-4" />
                 {loading ? 'Đang phân tích...' : 'Xem gợi ý dịch vụ'}
@@ -340,7 +391,6 @@ export default function ConsultationPage() {
             )}
           </div>
 
-          {/* Mandatory Disclaimer (US-03 Scenario 4) */}
           <div className="p-4 rounded-xl bg-[#F3ECE1] border border-[#C59B5F]/50 text-xs text-[#4F5952] flex items-start gap-2.5">
             <Info className="w-4 h-4 text-[#A87E43] shrink-0 mt-0.5" />
             <span>{result.disclaimer}</span>
@@ -348,10 +398,7 @@ export default function ConsultationPage() {
 
           <div className="text-center">
             <button
-              onClick={() => {
-                setResult(null);
-                setStep(1);
-              }}
+              onClick={resetWizard}
               className="px-4 py-2 rounded-xl border border-[#1B4332] text-[#1B4332] text-sm font-medium inline-flex items-center gap-1.5 hover:bg-[#E6F0EA]"
             >
               <RotateCcw className="w-4 h-4" /> Làm lại bộ câu hỏi tư vấn
