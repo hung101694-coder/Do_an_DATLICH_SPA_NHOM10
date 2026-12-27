@@ -273,6 +273,40 @@ function bookingError(status, message) {
  * FR-04 & NFR-06: Atomic appointment hold inside BEGIN IMMEDIATE transaction.
  * Guarantees 0 double-bookings even under 100 simultaneous requests.
  */
+const CONTRAINDICATION_LABELS = {
+  pregnant: 'Đang mang thai',
+  retinol: 'Đang dùng Retinol / Isotretinoin',
+  open_wound: 'Có vết thương hở / viêm nhiễm da',
+  severe_allergy: 'Dị ứng nặng',
+  hypertension: 'Huyết áp cao / bệnh tim mạch',
+  recent_peel: 'Mới peel / điều trị xâm lấn gần đây',
+  sensitive: 'Da nhạy cảm'
+};
+
+export function findMatchedContraindications(contraindicationsRaw, healthDeclaration = {}) {
+  let contraindications = [];
+  if (Array.isArray(contraindicationsRaw)) {
+    contraindications = contraindicationsRaw;
+  } else {
+    try {
+      contraindications = JSON.parse(contraindicationsRaw || '[]');
+    } catch {
+      contraindications = [];
+    }
+  }
+  if (contraindications.length === 0) return [];
+
+  const declared = new Set(
+    Array.isArray(healthDeclaration?.specialConditions) ? healthDeclaration.specialConditions : []
+  );
+  if (healthDeclaration?.isPregnant) declared.add('pregnant');
+  if (healthDeclaration?.skinType === 'sensitive') declared.add('sensitive');
+  if (/retinol|tretinoin|isotretinoin|adapalene|accutane/i.test(healthDeclaration?.medications || '')) {
+    declared.add('retinol');
+  }
+
+  return contraindications.filter((c) => declared.has(c));
+}
 export async function createAppointmentHold(payload, actor) {
   const {
     customerId: requestedCustomerId,
@@ -336,6 +370,28 @@ export async function createAppointmentHold(payload, actor) {
       err.status = 404;
       throw err;
     }
+    const specialConditions = Array.isArray(healthDeclaration.specialConditions)
+      ? [...new Set(healthDeclaration.specialConditions)]
+      : [];
+    if (healthDeclaration.isPregnant && !specialConditions.includes('pregnant')) {
+      specialConditions.push('pregnant');
+    }
+    const normalizedHealth = {
+      ...healthDeclaration,
+      isPregnant: Boolean(healthDeclaration.isPregnant) || specialConditions.includes('pregnant'),
+      specialConditions
+    };
+
+    const matchedContra = findMatchedContraindications(service.contraindications, normalizedHealth);
+    if (matchedContra.length > 0) {
+      const labels = matchedContra.map((c) => CONTRAINDICATION_LABELS[c] || c).join(', ');
+      const err = new Error(
+        `Dịch vụ "${service.name}" chống chỉ định với tình trạng bạn khai báo (${labels}). Vui lòng chọn dịch vụ khác hoặc dùng Tư vấn tự động để chọn liệu trình an toàn (BR-06).`
+      );
+      err.status = 400;
+      throw err;
+    }
+    
 
     const start = Number(startMinute);
     if (!Number.isInteger(start) || start < 0 || start >= 24 * 60) {
@@ -343,6 +399,7 @@ export async function createAppointmentHold(payload, actor) {
       err.status = 400;
       throw err;
     }
+    
 
     const end = start + service.duration_minutes;
     const blockedEnd = end + cleanupMinutes;
@@ -584,7 +641,7 @@ export async function createAppointmentHold(payload, actor) {
         remainingAmount,
         paymentMode,
         holdExpiresAt,
-        JSON.stringify(healthDeclaration)
+        JSON.stringify(normalizedHealth)
       );
 
     // Sync customer_profiles with latest health declaration (FR-07)
@@ -604,7 +661,7 @@ export async function createAppointmentHold(payload, actor) {
       targetCustomerId,
       healthDeclaration.skinType || 'normal',
       healthDeclaration.allergies || '',
-      healthDeclaration.isPregnant ? 1 : 0,
+      normalizedHealth.isPregnant ? 1 : 0,
       healthDeclaration.medications || '',
       healthDeclaration.healthNotes || ''
     );

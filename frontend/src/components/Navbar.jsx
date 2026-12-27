@@ -77,7 +77,7 @@ export default function Navbar() {
             Trang chủ
           </NavLink>
           <NavLink to="/services" className={navClass}>
-            Dịch vụ & Gói
+            Dịch vụ
           </NavLink>
           <NavLink to="/consultation" className={navClass}>
             <span className="inline-flex items-center gap-1">
@@ -209,7 +209,7 @@ export default function Navbar() {
             Trang chủ
           </NavLink>
           <NavLink to="/services" onClick={() => setMenuOpen(false)} className="block px-3 py-2 rounded-lg text-sm font-medium hover:bg-[#E6DCCD]/50">
-            Dịch vụ & Gói liệu trình
+            Dịch vụ
           </NavLink>
           <NavLink to="/consultation" onClick={() => setMenuOpen(false)} className="block px-3 py-2 rounded-lg text-sm font-medium hover:bg-[#E6DCCD]/50">
             Tư vấn tự động

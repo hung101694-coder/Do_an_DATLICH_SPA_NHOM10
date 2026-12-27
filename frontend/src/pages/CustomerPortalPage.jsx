@@ -43,7 +43,15 @@ export default function CustomerPortalPage() {
 
   function loadAll() {
     apiFetch('/appointments').then((d) => setAppointments(d.appointments || [])).catch(() => {});
-    apiFetch('/packages/my').then((d) => setEnrollments(d.enrollments || [])).catch(() => {});
+    apiFetch('/packages/my')
+  .then((d) =>
+    setEnrollments(
+      (d.enrollments || []).filter((e) =>
+        String(e.package_code || '').startsWith('GIFT-')
+      )
+    )
+  )
+  .catch(() => {});
     apiFetch('/complaints').then((d) => setComplaints(d.complaints || [])).catch(() => {});
     apiFetch('/profiles/me').then((d) => d.profile && setProfile(d.profile)).catch(() => {});
   }
@@ -205,7 +213,7 @@ export default function CustomerPortalPage() {
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold text-[#1B4332]">Không gian Khách hàng</h1>
           <p className="text-xs sm:text-sm text-[#4F5952]">
-            Theo dõi lịch hẹn, cọc QR, gói liệu trình, hồ sơ sức khỏe và đánh giá dịch vụ.
+            Theo dõi lịch hẹn, cọc QR, hồ sơ sức khỏe và đánh giá dịch vụ.
           </p>
         </div>
         <Link to="/book" className="btn-primary px-4 py-2.5 rounded-xl text-sm font-semibold">
@@ -217,7 +225,7 @@ export default function CustomerPortalPage() {
       <div className="flex flex-wrap gap-2 mb-6 border-b border-[#E6DCCD] pb-3">
         {[
           { key: 'appointments', label: `Lịch hẹn của tôi (${appointments.length})` },
-          { key: 'packages', label: `Gói liệu trình (${enrollments.length})` },
+         // { key: 'packages', label: `Gói liệu trình (${enrollments.length})` },
           { key: 'complaints', label: `Khiếu nại / Bảo hành (${complaints.length})` },
           { key: 'profile', label: 'Hồ sơ sức khỏe' }
         ].map((t) => (
