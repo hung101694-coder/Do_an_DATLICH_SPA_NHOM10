@@ -1,0 +1,75 @@
+name: Deploy Sen Viet Spa to VPS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-vps-main
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies & build
+        run: |
+          npm --prefix frontend ci
+          npm --prefix frontend run build
+
+      - name: Pack deployment archive
+        run: tar -czf senviet_deploy.tar.gz backend/src backend/scripts frontend/dist
+
+      - name: Install sshpass
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
+
+      - name: Upload & restart server on VPS
+        env:
+          SSHPASS: ${{ secrets.VPS_PASSWORD }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          sshpass -e scp -P "$VPS_PORT" -o StrictHostKeyChecking=no \
+            senviet_deploy.tar.gz "$VPS_USER@$VPS_HOST:/tmp/senviet_deploy.tar.gz"
+
+          sshpass -e ssh -p "$VPS_PORT" -o StrictHostKeyChecking=no "$VPS_USER@$VPS_HOST" << 'EOF'
+            set -e
+            cd /home/doantichhop/senviet-spa
+            rm -rf frontend/dist
+            tar -xzf /tmp/senviet_deploy.tar.gz -C /home/doantichhop/senviet-spa
+            rm -f /tmp/senviet_deploy.tar.gz
+
+            for p in $(ps aux | grep 'senviet-spa/backend/src/server.js' | grep -v grep | awk '{print $2}'); do
+              kill -9 "$p" || true
+            done
+            sleep 1
+
+            cd /home/doantichhop/senviet-spa/backend
+            set -a
+            [ -f .env ] && . ./.env
+            set +a
+            export JWT_SECRET="${JWT_SECRET:-senviet-spa-production-jwt-secret-key-2026-nhom10-secure}"
+            export DEMO_MODE="${DEMO_MODE:-true}"
+
+            nohup /home/doantichhop/senviet-spa/node/bin/node --max-old-space-size=96 \
+              /home/doantichhop/senviet-spa/backend/src/server.js \
+              > /home/doantichhop/senviet-spa/server.log 2>&1 < /dev/null &
+
+            sleep 4
+            ps aux | grep 'senviet-spa/backend/src/server.js' | grep -v grep
+            curl -fsS http://127.0.0.1:4000/api/health
+            echo ""
+          EOF
