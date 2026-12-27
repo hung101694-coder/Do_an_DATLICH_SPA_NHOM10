@@ -51,9 +51,10 @@ export default function AdminPortalPage() {
   async function saveSettings(e) {
     e.preventDefault();
     try {
+      const { telegram_bot_token, ...editableSettings } = settings;
       const res = await apiFetch('/admin/settings', {
         method: 'PUT',
-        body: JSON.stringify(settings)
+        body: JSON.stringify(editableSettings)
       });
       setSettings(res.settings);
       showToast('Đã lưu cấu hình luật tư vấn & chính sách spa!', 'success');
@@ -137,16 +138,42 @@ export default function AdminPortalPage() {
   }
 
   async function approveComplaint(complaintId, resolutionType) {
+    let extraCost = 0;
+    let resolutionNote = `Quản lý duyệt phương án ${RESOLUTION_LABELS[resolutionType]}`;
+
+    if (resolutionType === 'PARTIAL_REFUND') {
+      const raw = window.prompt('Nhập số tiền hoàn lại cho khách (VNĐ, > 0):', '100000');
+      if (raw === null) return;
+      extraCost = Number(raw);
+      if (!Number.isFinite(extraCost) || extraCost <= 0) {
+        showToast('Số tiền hoàn phải lớn hơn 0', 'error');
+        return;
+      }
+      resolutionNote = `Hoàn tiền một phần ${formatVnd(extraCost)}`;
+    } else if (resolutionType === 'REJECT') {
+      const reason = window.prompt('Nhập lý do từ chối khiếu nại (bắt buộc):');
+      if (reason === null) return;
+      if (!reason.trim()) {
+        showToast('Bắt buộc nhập lý do khi từ chối khiếu nại', 'error');
+        return;
+      }
+      resolutionNote = reason.trim();
+    }
+
     try {
-      await apiFetch(`/complaints/${complaintId}/approve`, {
+      const res = await apiFetch(`/complaints/${complaintId}/approve`, {
         method: 'PATCH',
         body: JSON.stringify({
           resolutionType,
-          resolutionNote: `Quản lý duyệt phương án ${RESOLUTION_LABELS[resolutionType]}`,
-          extraCost: 0
+          resolutionNote,
+          extraCost
         })
       });
-      showToast('Đã duyệt phương án xử lý khiếu nại!', 'success');
+      if (resolutionType === 'GIFT_SESSION' && res.giftPackage?.package_code) {
+        showToast(`Đã duyệt tặng 1 buổi 0đ (Mã gói: ${res.giftPackage.package_code})!`, 'success');
+      } else {
+        showToast('Đã duyệt phương án xử lý khiếu nại!', 'success');
+      }
       loadAll();
     } catch (err) {
       showToast(err.message, 'error');
@@ -465,8 +492,9 @@ export default function AdminPortalPage() {
                 <input type="text" value={settings.vietqr_account_no || ''} onChange={(e) => setSettings({ ...settings, vietqr_account_no: e.target.value })} className="w-full px-3 py-2 rounded-xl border border-[#E6DCCD] bg-[#FAF6F0]" />
               </div>
               <div>
-                <label className="font-semibold block mb-1">Telegram Bot Token (tùy chọn)</label>
-                <input type="text" value={settings.telegram_bot_token || ''} onChange={(e) => setSettings({ ...settings, telegram_bot_token: e.target.value })} placeholder="123456:ABC-DEF..." className="w-full px-3 py-2 rounded-xl border border-[#E6DCCD] bg-[#FAF6F0]" />
+                <label className="font-semibold block mb-1">Telegram Bot Token (chỉ cấu hình trong Backend .env)</label>
+                <input type="text" value={settings.telegram_bot_token || 'Chưa cấu hình'} readOnly className="w-full px-3 py-2 rounded-xl border border-[#E6DCCD] bg-[#F1EEE8] text-[#68736B]" />
+                <p className="text-[11px] text-[#68736B]">Vì lý do bảo mật, token không được lưu trong cơ sở dữ liệu hoặc chỉnh sửa tại đây. Hãy đặt TELEGRAM_BOT_TOKEN trong file backend/.env rồi khởi động lại Backend.</p>
               </div>
               <div>
                 <label className="font-semibold block mb-1">Telegram Chat ID nhóm nội bộ</label>
@@ -536,23 +564,34 @@ export default function AdminPortalPage() {
               )}
 
               <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-stone-100">
-                <select
-                  defaultValue=""
-                  onChange={(e) => assignInspector(c.id, e.target.value)}
-                  className="px-3 py-1.5 text-xs rounded-lg border border-[#E6DCCD] bg-[#FAF6F0]"
-                >
-                  <option value="">Chọn KTV kiểm tra độc lập (BR-09)...</option>
-                  {technicians.map((t) => (
-                    <option key={t.id} value={t.id} disabled={t.id === c.original_technician_id}>
-                      {t.full_name} {t.id === c.original_technician_id ? '(KTV buổi gốc - bị chặn)' : ''}
-                    </option>
-                  ))}
-                </select>
+                {c.status === 'OPEN' && (
+                  <select
+                    defaultValue=""
+                    onChange={(e) => assignInspector(c.id, e.target.value)}
+                    className="px-3 py-1.5 text-xs rounded-lg border border-[#E6DCCD] bg-[#FAF6F0]"
+                  >
+                    <option value="">Chọn KTV kiểm tra độc lập (BR-09)...</option>
+                    {technicians.map((t) => (
+                      <option key={t.id} value={t.id} disabled={t.id === c.original_technician_id}>
+                        {t.full_name} {t.id === c.original_technician_id ? '(KTV buổi gốc - bị chặn)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
 
-                {['OPEN', 'INSPECTING'].includes(c.status) && (
+                {c.status === 'INSPECTING' && !c.inspection_notes?.trim() && (
+                  <span className="text-xs text-amber-700">
+                    Đang chờ KTV kiểm tra ({c.inspector_technician_name}) ghi nhận kết quả trước khi duyệt.
+                  </span>
+                )}
+
+                {c.status === 'INSPECTING' && Boolean(c.inspection_notes?.trim()) && (
                   <>
                     <button onClick={() => approveComplaint(c.id, 'REDO_FREE')} className="btn-primary px-3 py-1.5 rounded-lg text-xs font-semibold">
                       Duyệt: Làm lại 0đ
+                    </button>
+                    <button onClick={() => approveComplaint(c.id, 'GIFT_SESSION')} className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white hover:bg-emerald-800 text-xs font-semibold">
+                      Duyệt: Tặng 1 buổi 0đ
                     </button>
                     <button onClick={() => approveComplaint(c.id, 'PARTIAL_REFUND')} className="btn-gold px-3 py-1.5 rounded-lg text-xs font-semibold">
                       Duyệt: Hoàn tiền 1 phần
@@ -563,7 +602,7 @@ export default function AdminPortalPage() {
                   </>
                 )}
 
-                {c.status === 'APPROVED' && (
+                {c.status === 'APPROVED' && c.resolution_type === 'REDO_FREE' && (
                   <button onClick={() => setWarrantyModal(c)} className="btn-primary px-3.5 py-1.5 rounded-lg text-xs font-semibold">
                     Tạo lịch Bảo hành (0đ)
                   </button>

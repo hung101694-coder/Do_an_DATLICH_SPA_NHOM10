@@ -7,6 +7,18 @@ import { createNotification } from '../services/notificationService.js';
 
 const router = Router();
 
+export function maskCustomerName(fullName) {
+  const parts = String(fullName || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'Khách hàng';
+  if (parts.length === 1) {
+    return `${parts[0][0]}***`;
+  }
+  if (parts.length === 2) {
+    return `${parts[0]} ${parts[1][0]}***`;
+  }
+  return `${parts[0]} *** ${parts[parts.length - 1]}`;
+}
+
 function recalculateServiceRating(serviceId) {
   const stats = db
     .prepare(
@@ -49,10 +61,26 @@ router.get('/', optionalAuth, (req, res) => {
   }
   sql += ' ORDER BY r.created_at DESC';
 
-  res.json({ reviews: db.prepare(sql).all(...params) });
+  const rows = db.prepare(sql).all(...params);
+  if (isAdmin) {
+    return res.json({ reviews: rows });
+  }
+
+  const publicReviews = rows.map((r) => ({
+    id: r.id,
+    service_id: r.service_id,
+    service_name: r.service_name,
+    technician_id: r.technician_id,
+    technician_name: r.technician_name,
+    customer_name: maskCustomerName(r.customer_name),
+    rating: r.rating,
+    comment: r.comment,
+    created_at: r.created_at
+  }));
+  res.json({ reviews: publicReviews });
 });
 
-router.post('/', authenticate, (req, res) => {
+router.post('/', authenticate, requireRole('CUSTOMER'), (req, res) => {
   const { appointmentId, rating, comment = '' } = req.body || {};
   const numericRating = Number(rating);
   if (!appointmentId || !Number.isInteger(numericRating) || numericRating < 1 || numericRating > 5) {
@@ -71,8 +99,8 @@ router.post('/', authenticate, (req, res) => {
   if (!appt) {
     return res.status(404).json({ error: 'Không tìm thấy lịch hẹn' });
   }
-  if (appt.customer_id !== req.user.id && req.user.role !== 'ADMIN') {
-    return res.status(403).json({ error: 'Bạn không có quyền đánh giá lịch hẹn này' });
+  if (appt.customer_id !== req.user.id) {
+    return res.status(403).json({ error: 'Chỉ khách hàng chủ lịch hẹn mới được gửi đánh giá (BR-07)' });
   }
   if (!['COMPLETED', 'CUSTOMER_CONFIRMED', 'PAID'].includes(appt.status)) {
     return res.status(400).json({ error: 'Chỉ lịch hẹn đã Hoàn thành mới được phép đánh giá (BR-07)' });

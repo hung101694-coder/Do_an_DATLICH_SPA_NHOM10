@@ -3,17 +3,9 @@ import { db, withTransaction } from '../db/index.js';
 import { authenticate, optionalAuth, requireRole } from '../middleware/auth.js';
 import { logAudit } from '../services/auditService.js';
 import { createNotification } from '../services/notificationService.js';
+import { addMonthsDateStr, syncPackageStatuses } from '../services/packageService.js';
 
 const router = Router();
-
-function addMonthsDateStr(months) {
-  const d = new Date();
-  d.setMonth(d.getMonth() + Number(months || 6));
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
 
 function hydrateEnrollment(row) {
   const installments = db
@@ -88,6 +80,7 @@ router.put('/:id', authenticate, requireRole('ADMIN'), (req, res) => {
 });
 
 router.get('/my', authenticate, (req, res) => {
+  syncPackageStatuses();
   const rows = db
     .prepare(
       `SELECT cp.*, p.name AS package_name, p.service_id, s.name AS service_name, s.duration_minutes
@@ -102,6 +95,7 @@ router.get('/my', authenticate, (req, res) => {
 });
 
 router.get('/enrollments', authenticate, requireRole('RECEPTIONIST', 'ADMIN'), (_req, res) => {
+  syncPackageStatuses();
   const rows = db
     .prepare(
       `SELECT cp.*, p.name AS package_name, p.service_id, s.name AS service_name,
@@ -116,8 +110,11 @@ router.get('/enrollments', authenticate, requireRole('RECEPTIONIST', 'ADMIN'), (
   res.json({ enrollments: rows.map(hydrateEnrollment) });
 });
 
-router.post('/purchase', authenticate, (req, res) => {
+router.post('/purchase', authenticate, requireRole('CUSTOMER', 'RECEPTIONIST', 'ADMIN'), (req, res) => {
   const { packageId, paymentPlan = 'ONE_TIME', customerId } = req.body || {};
+  if (!['ONE_TIME', 'INSTALLMENT_3'].includes(paymentPlan)) {
+    return res.status(400).json({ error: 'Hình thức thanh toán gói không hợp lệ (chỉ hỗ trợ ONE_TIME hoặc INSTALLMENT_3)' });
+  }
   const pkg = db.prepare('SELECT * FROM packages WHERE id = ? AND is_active = 1').get(Number(packageId));
   if (!pkg) return res.status(404).json({ error: 'Không tìm thấy gói liệu trình' });
 
@@ -192,10 +189,15 @@ router.post('/purchase', authenticate, (req, res) => {
 });
 
 router.post('/installments/:installmentId/confirm', authenticate, requireRole('RECEPTIONIST', 'ADMIN'), (req, res) => {
+  syncPackageStatuses();
   const instId = Number(req.params.installmentId);
   const inst = db.prepare('SELECT * FROM package_installments WHERE id = ?').get(instId);
   if (!inst) return res.status(404).json({ error: 'Không tìm thấy đợt thanh toán' });
   if (inst.status === 'PAID') return res.status(400).json({ error: 'Đợt thanh toán này đã được xác nhận' });
+  const cpCheck = db.prepare('SELECT status FROM customer_packages WHERE id = ?').get(inst.customer_package_id);
+  if (!cpCheck || cpCheck.status !== 'ACTIVE') {
+    return res.status(400).json({ error: 'Không thể thu đợt thanh toán cho gói không còn hoạt động' });
+  }
 
   const enrollment = withTransaction(() => {
     db.prepare(`
@@ -246,6 +248,7 @@ router.post('/installments/:installmentId/confirm', authenticate, requireRole('R
 });
 
 router.post('/enrollments/:id/terminate', authenticate, requireRole('RECEPTIONIST', 'ADMIN'), (req, res) => {
+  syncPackageStatuses();
   const id = Number(req.params.id);
   const cp = db
     .prepare(
@@ -257,35 +260,135 @@ router.post('/enrollments/:id/terminate', authenticate, requireRole('RECEPTIONIS
     )
     .get(id);
   if (!cp) return res.status(404).json({ error: 'Không tìm thấy gói đã mua' });
-  if (cp.status !== 'ACTIVE') return res.status(400).json({ error: 'Gói không ở trạng thái đang hoạt động' });
+  if (cp.status !== 'ACTIVE') return res.status(400).json({ error: `Gói không ở trạng thái đang hoạt động (hiện tại: ${cp.status})` });
 
-  const usedSessions = cp.total_sessions - cp.remaining_sessions;
-  const usedRetailValue = usedSessions * cp.single_price;
-  // Bảng 1.4: Tính các buổi đã dùng theo giá lẻ, hoàn hoặc thu bù phần chênh lệch so với số tiền đã đóng
-  const balance = cp.paid_amount - usedRetailValue; // > 0: hoàn khách; < 0: khách đóng bù
+  const inProgressAppt = db
+    .prepare(
+      `SELECT booking_code FROM appointments
+       WHERE customer_package_id = ? AND status = 'IN_PROGRESS'
+       LIMIT 1`
+    )
+    .get(cp.id);
+  if (inProgressAppt) {
+    return res.status(400).json({
+      error: `Không thể dừng gói khi lịch ${inProgressAppt.booking_code} đang thực hiện (IN_PROGRESS)`
+    });
+  }
 
-  withTransaction(() => {
-    db.prepare(`UPDATE customer_packages SET status = 'TERMINATED' WHERE id = ?`).run(cp.id);
+  const settlement = withTransaction(() => {
+    // 1. Hủy toàn bộ lịch hẹn sắp tới chưa thực hiện thuộc gói này
+    const upcomingAppts = db
+      .prepare(
+        `SELECT id, booking_code FROM appointments
+         WHERE customer_package_id = ? AND status IN ('HOLD', 'CONFIRMED', 'CHECKED_IN')`
+      )
+      .all(cp.id);
+
+    const cancelStmt = db.prepare(`
+      UPDATE appointments
+      SET status = 'CANCELLED',
+          cancel_reason = ?,
+          cancelled_by = ?,
+          cancelled_at = datetime('now', 'localtime'),
+          updated_at = datetime('now', 'localtime')
+      WHERE id = ?
+    `);
+    for (const appt of upcomingAppts) {
+      cancelStmt.run(`Tự động hủy do chấm dứt gói liệu trình ${cp.package_code}`, req.user.id, appt.id);
+    }
+
+    const cancelledCount = upcomingAppts.length;
+    const restoredRemaining = Math.min(cp.total_sessions, cp.remaining_sessions + cancelledCount);
+
+    // 2. Chỉ tính số buổi thực sự đã sử dụng (loại trừ các buổi đã đặt nhưng chưa thực hiện)
+    const usedSessions = Math.max(0, cp.total_sessions - restoredRemaining);
+    const usedRetailValue = usedSessions * cp.single_price;
+    // Bảng 1.4: Tính các buổi đã dùng theo giá lẻ, hoàn hoặc thu bù phần chênh lệch so với số tiền đã đóng
+    const balance = cp.paid_amount - usedRetailValue; // > 0: hoàn khách; < 0: khách đóng bù
+    const refundToCustomer = balance > 0 ? balance : 0;
+    const extraDueFromCustomer = balance < 0 ? Math.abs(balance) : 0;
+
+    // 3. Ghi nhận giao dịch hoàn tiền hoặc thu bù vào bảng payments
+    const method = req.body?.method || (refundToCustomer > 0 ? 'BANK_TRANSFER' : 'CASH');
+    if (refundToCustomer > 0) {
+      db.prepare(`
+        INSERT INTO payments (
+          customer_package_id, type, amount, method, reference_code, status, confirmed_by, confirmed_at, note
+        ) VALUES (?, 'REFUND', ?, ?, ?, 'CONFIRMED', ?, datetime('now', 'localtime'), ?)
+      `).run(
+        cp.id,
+        refundToCustomer,
+        method,
+        cp.package_code,
+        req.user.id,
+        `Hoàn tiền chênh lệch khi dừng gói ${cp.package_code} (đã dùng ${usedSessions} buổi lẻ = ${usedRetailValue.toLocaleString('vi-VN')}đ)`
+      );
+    } else if (extraDueFromCustomer > 0) {
+      db.prepare(`
+        INSERT INTO payments (
+          customer_package_id, type, amount, method, reference_code, status, confirmed_by, confirmed_at, note
+        ) VALUES (?, 'PACKAGE_PAYMENT', ?, ?, ?, 'CONFIRMED', ?, datetime('now', 'localtime'), ?)
+      `).run(
+        cp.id,
+        extraDueFromCustomer,
+        method,
+        cp.package_code,
+        req.user.id,
+        `Thu bù chênh lệch theo giá lẻ khi dừng gói ${cp.package_code} (đã dùng ${usedSessions} buổi lẻ = ${usedRetailValue.toLocaleString('vi-VN')}đ)`
+      );
+    }
+
+    const finalPaidAmount = cp.paid_amount + extraDueFromCustomer - refundToCustomer;
+    db.prepare(`
+      UPDATE customer_packages
+      SET status = 'TERMINATED', remaining_sessions = ?, paid_amount = ?
+      WHERE id = ?
+    `).run(restoredRemaining, finalPaidAmount, cp.id);
+
     logAudit({
       actor: req.user,
       action: 'TERMINATE_PACKAGE',
       entityType: 'CUSTOMER_PACKAGE',
       entityId: cp.package_code,
-      detail: { usedSessions, usedRetailValue, paidAmount: cp.paid_amount, balance }
+      detail: {
+        usedSessions,
+        cancelledAppointments: upcomingAppts.map((a) => a.booking_code),
+        usedRetailValue,
+        paidAmount: cp.paid_amount,
+        refundToCustomer,
+        extraDueFromCustomer
+      }
     });
-  });
 
-  res.json({
-    settlement: {
+    createNotification({
+      channel: 'CUSTOMER_REMINDER',
+      recipientRole: 'CUSTOMER',
+      recipientUserId: cp.customer_id,
+      title: `Đã tất toán dừng gói ${cp.package_code}`,
+      message: `Gói ${cp.package_code} đã được dừng (đã dùng ${usedSessions} buổi, tự động hủy ${cancelledCount} lịch sắp tới). ${
+        refundToCustomer > 0
+          ? `Số tiền hoàn lại: ${refundToCustomer.toLocaleString('vi-VN')}đ.`
+          : extraDueFromCustomer > 0
+            ? `Số tiền đã thu bù: ${extraDueFromCustomer.toLocaleString('vi-VN')}đ.`
+            : 'Số tiền đã cân bằng.'
+      }`,
+      bookingCode: cp.package_code
+    });
+
+    return {
       packageCode: cp.package_code,
       usedSessions,
+      cancelledAppointmentsCount: cancelledCount,
+      cancelledAppointmentCodes: upcomingAppts.map((a) => a.booking_code),
       singlePrice: cp.single_price,
       usedRetailValue,
       paidAmount: cp.paid_amount,
-      refundToCustomer: balance > 0 ? balance : 0,
-      extraDueFromCustomer: balance < 0 ? Math.abs(balance) : 0
-    }
+      refundToCustomer,
+      extraDueFromCustomer
+    };
   });
+
+  res.json({ settlement });
 });
 
 export default router;

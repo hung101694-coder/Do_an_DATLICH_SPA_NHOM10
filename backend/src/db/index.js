@@ -22,6 +22,17 @@ export function initSchema() {
   const sql = fs.readFileSync(schemaPath, 'utf-8');
   db.exec(sql);
 
+  // Xóa token Telegram cũ từng được lưu trong SQLite; bí mật chỉ còn trong biến môi trường.
+  db.prepare("DELETE FROM system_settings WHERE key = 'telegram_bot_token'").run();
+
+  // Che các token cũ nếu phiên bản trước từng ghi chúng vào JSON audit log.
+  db.prepare(`
+    UPDATE audit_logs
+    SET detail_json = json_set(detail_json, '$.telegram_bot_token', '[REDACTED]')
+    WHERE json_valid(detail_json)
+      AND json_type(detail_json, '$.telegram_bot_token') IS NOT NULL
+  `).run();
+
   const apptCols = db.prepare('PRAGMA table_info(appointments)').all();
   if (!apptCols.some((c) => c.name === 'deposit_reported_at')) {
     db.exec('ALTER TABLE appointments ADD COLUMN deposit_reported_at TEXT');

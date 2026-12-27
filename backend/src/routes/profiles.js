@@ -47,20 +47,46 @@ router.put('/me', authenticate, (req, res) => {
 });
 
 /**
- * NFR-02 & FR-07: KTV can ONLY view health profiles of customers who have an appointment with them!
+ * NFR-02 & FR-07: Chỉ KTV được phân công lịch hẹn đang hoạt động (sắp diễn ra / đang làm /
+ * vừa hoàn thành trong 24 giờ) hoặc đang kiểm tra khiếu nại mới được xem hồ sơ sức khỏe khách.
+ * Lễ tân và Admin KHÔNG được truy cập hồ sơ sức khỏe chi tiết này theo đúng cam kết form đặt lịch.
  */
-router.get('/customer/:customerId', authenticate, requireRole('ADMIN', 'RECEPTIONIST', 'TECHNICIAN'), (req, res) => {
+router.get('/customer/:customerId', authenticate, requireRole('TECHNICIAN'), (req, res) => {
   const customerId = Number(req.params.customerId);
+  if (!Number.isInteger(customerId) || customerId <= 0) {
+    return res.status(400).json({ error: 'Mã khách hàng không hợp lệ' });
+  }
 
-  if (req.user.role === 'TECHNICIAN') {
-    const hasRelationship = db
-      .prepare('SELECT 1 FROM appointments WHERE customer_id = ? AND technician_id = ? LIMIT 1')
-      .get(customerId, req.user.id);
-    if (!hasRelationship) {
-      return res.status(403).json({
-        error: 'Kỹ thuật viên chỉ được xem hồ sơ của khách hàng có lịch hẹn với mình (NFR-02)'
-      });
-    }
+  const activeAppointment = db
+    .prepare(
+      `SELECT 1 FROM appointments
+       WHERE customer_id = ?
+         AND technician_id = ?
+         AND (
+           (status IN ('CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS') AND appointment_date >= date('now', 'localtime'))
+           OR (status IN ('COMPLETED', 'CUSTOMER_CONFIRMED', 'PAID')
+               AND completed_at IS NOT NULL
+               AND completed_at >= datetime('now', 'localtime', '-24 hours'))
+         )
+       LIMIT 1`
+    )
+    .get(customerId, req.user.id);
+
+  const activeComplaintInspection = db
+    .prepare(
+      `SELECT 1 FROM complaints
+       WHERE customer_id = ?
+         AND inspector_technician_id = ?
+         AND status = 'INSPECTING'
+       LIMIT 1`
+    )
+    .get(customerId, req.user.id);
+
+  if (!activeAppointment && !activeComplaintInspection) {
+    return res.status(403).json({
+      error:
+        'Chỉ KTV đang được phân công lịch hẹn sắp tới/đang thực hiện (hoặc trong vòng 24 giờ sau buổi làm / đang kiểm tra khiếu nại) mới được xem hồ sơ sức khỏe khách (NFR-02)'
+    });
   }
 
   const customer = db
@@ -76,10 +102,10 @@ router.get('/customer/:customerId', authenticate, requireRole('ADMIN', 'RECEPTIO
       `SELECT a.id, a.booking_code, a.appointment_date, a.start_minute, a.status, s.name AS service_name, a.ktv_safety_note, a.ktv_session_notes
        FROM appointments a
        JOIN services s ON s.id = a.service_id
-       WHERE a.customer_id = ?
+       WHERE a.customer_id = ? AND a.technician_id = ?
        ORDER BY a.appointment_date DESC LIMIT 10`
     )
-    .all(customerId);
+    .all(customerId, req.user.id);
 
   logAudit({
     actor: req.user,
