@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Sparkles, ShieldAlert, CheckCircle2, ArrowRight, RotateCcw, Star, Clock, Info } from 'lucide-react';
 import { apiFetch } from '../lib/api.js';
 import { CONTRAINDICATIONS, GOALS, SKIN_TYPES, formatVnd, labelFor } from '../lib/format.js';
+import { useAuth } from '../context/AuthContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 
 const BUDGET_OPTIONS = [
@@ -20,6 +21,7 @@ const DURATION_OPTIONS = [
 
 export default function ConsultationPage() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const { showToast } = useToast();
 
   const [step, setStep] = useState(1);
@@ -27,10 +29,32 @@ export default function ConsultationPage() {
   const [goals, setGoals] = useState([]);
   const [specialConditions, setSpecialConditions] = useState([]);
   const [noSpecialConditions, setNoSpecialConditions] = useState(false);
+  const [profileMedications, setProfileMedications] = useState('');
   const [maxBudget, setMaxBudget] = useState(undefined);
   const [maxDuration, setMaxDuration] = useState(null);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
+
+  // B-09: Tự động nạp hồ sơ sức khỏe đã lưu của khách (loại da, mang thai, Retinol) để đồng bộ 100% với Đặt lịch
+  useEffect(() => {
+    if (!user) return;
+    apiFetch('/profiles/me')
+      .then((d) => {
+        const p = d.profile;
+        if (!p) return;
+        if (p.skin_type) setSkinType((prev) => prev || p.skin_type);
+        setProfileMedications(p.medications || '');
+        const preConds = [];
+        if (p.is_pregnant) preConds.push('pregnant');
+        if (/retinol|tretinoin|isotretinoin|adapalene|accutane/i.test(p.medications || '')) {
+          preConds.push('retinol');
+        }
+        if (preConds.length > 0) {
+          setSpecialConditions((prev) => (prev.length ? prev : preConds));
+        }
+      })
+      .catch(() => {});
+  }, [user]);
 
   function toggleGoal(val) {
     setGoals((prev) =>
@@ -82,6 +106,8 @@ export default function ConsultationPage() {
           skinType,
           goals,
           specialConditions,
+          explicitNoSpecialConditions: noSpecialConditions,
+          medications: noSpecialConditions ? '' : profileMedications,
           maxBudget,
           maxDuration
         })

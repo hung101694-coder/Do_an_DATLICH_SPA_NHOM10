@@ -8,6 +8,14 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(Boolean(getStoredToken()));
 
   useEffect(() => {
+    const onUnauthorized = () => {
+      setUser(null);
+    };
+    window.addEventListener('senviet:unauthorized', onUnauthorized);
+    return () => window.removeEventListener('senviet:unauthorized', onUnauthorized);
+  }, []);
+
+  useEffect(() => {
     const token = getStoredToken();
     if (!token) {
       setLoading(false);

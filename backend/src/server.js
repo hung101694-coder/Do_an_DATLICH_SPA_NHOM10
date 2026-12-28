@@ -3,12 +3,12 @@ import { db, initSchema } from './db/index.js';
 import { ensureSeeded } from './db/seed.js';
 import { createApp } from './app.js';
 import { expireOverdueHolds } from './services/schedulingService.js';
+import { syncPackageStatuses } from './services/packageService.js';
 import { runReminderSweep } from './services/notificationService.js';
 
 const demoMode = process.env.DEMO_MODE === 'true';
 
 if (demoMode) {
-  // Chỉ chế độ demo mới tự nạp dữ liệu mẫu (tài khoản mẫu dùng mật khẩu chung 123456).
   const seedResult = ensureSeeded();
   console.log(`[DEMO_MODE] ${seedResult.message}`);
 } else {
@@ -25,16 +25,45 @@ if (demoMode) {
 const app = createApp();
 const PORT = Number(process.env.PORT || 4000);
 
-// Background housekeeping every 30 seconds: BR-02 hold expiration & FR-12 24h/2h reminders
-setInterval(() => {
+// Background housekeeping every 30 seconds: BR-02 hold expiration, package statuses & FR-12 24h/2h reminders
+const housekeepingTimer = setInterval(() => {
   try {
     expireOverdueHolds();
+    syncPackageStatuses();
     runReminderSweep();
   } catch (err) {
     console.error('[Housekeeping error]', err.message);
   }
 }, 30000);
+housekeepingTimer.unref();
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`Sen Việt Spa Backend running on http://localhost:${PORT}${demoMode ? ' (DEMO_MODE)' : ''}`);
 });
+
+// D-01: Graceful shutdown khi nhận SIGTERM / SIGINT để đóng kết nối HTTP và checkpoint SQLite WAL an toàn
+let shuttingDown = false;
+function gracefulShutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[${signal}] Đang đóng kết nối và lưu an toàn SQLite WAL...`);
+  clearInterval(housekeepingTimer);
+
+  const forceTimer = setTimeout(() => {
+    process.exit(1);
+  }, 5000);
+  forceTimer.unref();
+
+  server.close(() => {
+    try {
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+      db.close();
+    } catch {
+      // ignore if already closed
+    }
+    process.exit(0);
+  });
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));

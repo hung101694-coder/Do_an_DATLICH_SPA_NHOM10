@@ -2,8 +2,11 @@ import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { db } from '../db/index.js';
 
-// Giá trị mặc định cũ từng nằm trong mã nguồn: coi như đã bị lộ, không được dùng nữa.
-const LEAKED_DEFAULT_SECRET = 'senviet-spa-secret-key-2026';
+// Các giá trị mặc định cũ từng xuất hiện trong mã nguồn hoặc workflow: coi như đã lộ, không được dùng nữa.
+const LEAKED_DEFAULT_SECRETS = new Set([
+  'senviet-spa-secret-key-2026',
+  'senviet-spa-production-jwt-secret-key-2026-nhom10-secure'
+]);
 
 function loadJwtSecret() {
   const secret = (process.env.JWT_SECRET || '').trim();
@@ -12,7 +15,7 @@ function loadJwtSecret() {
       'Thiếu JWT_SECRET. Hãy tạo file backend/.env (mẫu: backend/.env.example) và đặt JWT_SECRET là chuỗi ngẫu nhiên dài.'
     );
   }
-  if (secret === LEAKED_DEFAULT_SECRET) {
+  if (LEAKED_DEFAULT_SECRETS.has(secret)) {
     throw new Error('JWT_SECRET đang là giá trị mặc định cũ đã lộ trong mã nguồn. Hãy tạo khóa mới.');
   }
   if (secret.length < 32) {
@@ -34,7 +37,7 @@ export function signToken(user, passwordHash) {
   return jwt.sign(
     { id: user.id, email: user.email, role: user.role, pwf: passwordFingerprint(passwordHash) },
     JWT_SECRET,
-    { algorithm: 'HS256', expiresIn: '7d' }
+    { algorithm: 'HS256', expiresIn: process.env.JWT_EXPIRES_IN || '12h' }
   );
 }
 

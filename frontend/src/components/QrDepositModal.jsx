@@ -8,8 +8,14 @@ export default function QrDepositModal({ appointment, qrData, onClose, onReporte
   const { showToast } = useToast();
   const [secondsLeft, setSecondsLeft] = useState(900);
   const [reporting, setReporting] = useState(false);
+  // B-05: Ưu tiên ảnh VietQR chuẩn EMVCo để quét được thật bằng app ngân hàng; tự fallback về localQrDataUrl nếu ngoại tuyến
+  const [qrSrc, setQrSrc] = useState(() => qrData?.vietQrUrl || qrData?.localQrDataUrl || '');
 
   const isReported = Boolean(appointment?.deposit_reported_at);
+
+  useEffect(() => {
+    setQrSrc(qrData?.vietQrUrl || qrData?.localQrDataUrl || '');
+  }, [qrData?.vietQrUrl, qrData?.localQrDataUrl]);
 
   useEffect(() => {
     if (isReported || !appointment?.hold_expires_at) return;
@@ -28,9 +34,26 @@ export default function QrDepositModal({ appointment, qrData, onClose, onReporte
   const mins = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
   const secs = String(secondsLeft % 60).padStart(2, '0');
 
-  const copyText = (text, label) => {
-    navigator.clipboard?.writeText(text);
-    showToast(`Đã sao chép ${label}: ${text}`, 'success');
+  // D-02: Hỗ trợ sao chép ngay cả khi truy cập qua HTTP không có Secure Context
+  const copyText = async (text, label) => {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      showToast(`Đã sao chép ${label}: ${text}`, 'success');
+    } catch {
+      showToast(`Nội dung ${label}: ${text}`, 'info');
+    }
   };
 
   async function handleReportDeposit() {
@@ -39,7 +62,7 @@ export default function QrDepositModal({ appointment, qrData, onClose, onReporte
       const res = await apiFetch(`/appointments/${appointment.id}/report-deposit`, {
         method: 'POST'
       });
-      showToast('Đã gửi thông báo chuyển khoản cho lễ tân đối chiếu!', 'success');
+      showToast('Đã gửi thông báo chuyển khoản cho lễ tân đối chiếu (giữ chỗ thêm 30 phút)!', 'success');
       onReported?.(res.appointment);
     } catch (err) {
       showToast(err.message, 'error');
@@ -79,9 +102,14 @@ export default function QrDepositModal({ appointment, qrData, onClose, onReporte
 
         <div className="bg-white rounded-xl p-4 border border-[#E6DCCD] flex flex-col items-center">
           <img
-            src={qrData.localQrDataUrl}
+            src={qrSrc}
+            onError={() => {
+              if (qrData.localQrDataUrl && qrSrc !== qrData.localQrDataUrl) {
+                setQrSrc(qrData.localQrDataUrl);
+              }
+            }}
             alt="Mã QR chuyển khoản Sen Việt Spa"
-            className="w-48 h-48 rounded-lg border border-stone-200"
+            className="w-52 h-52 object-contain rounded-lg border border-stone-200 bg-white"
           />
           <p className="text-xs text-stone-500 mt-2 text-center">
             Quét mã VietQR ({qrData.bankId} — {qrData.accountNo}) hoặc chuyển khoản đúng nội dung bên dưới
@@ -144,7 +172,7 @@ export default function QrDepositModal({ appointment, qrData, onClose, onReporte
               </button>
               <p className="text-xs text-center text-[#4F5952]">
                 {secondsLeft === 0
-                  ? 'Đã hết 15 phút giữ chỗ. Nếu bạn đã chuyển khoản, vui lòng liên hệ lễ tân để được hỗ trợ.'
+                  ? 'Đã hết thời gian giữ chỗ. Nếu bạn đã chuyển khoản, vui lòng liên hệ lễ tân để được hỗ trợ khôi phục.'
                   : 'Bấm nút trên sau khi chuyển khoản để gia hạn giữ chỗ thêm 30 phút và báo ngay cho lễ tân đối chiếu.'}
               </p>
             </>

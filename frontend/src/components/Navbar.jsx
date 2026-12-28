@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { Bell, Menu, X, LogOut, UserCircle2, Sparkles, CalendarCheck } from 'lucide-react';
 import LotusLogo from './LotusLogo.jsx';
@@ -13,6 +13,19 @@ export default function Navbar() {
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const notifContainerRef = useRef(null);
+
+  // U-03: Tự đóng popup chuông thông báo khi chạm/click ra bên ngoài
+  useEffect(() => {
+    if (!notifOpen) return;
+    function handleOutsideClick(e) {
+      if (notifContainerRef.current && !notifContainerRef.current.contains(e.target)) {
+        setNotifOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [notifOpen]);
 
   useEffect(() => {
     if (!user) {
@@ -49,6 +62,17 @@ export default function Navbar() {
     }
   }
 
+  async function markOneRead(notif) {
+    if (notif.is_read) return;
+    try {
+      await apiFetch(`/notifications/${notif.id}/read`, { method: 'PATCH' });
+      setNotifications((prev) => prev.map((n) => (n.id === notif.id ? { ...n, is_read: 1 } : n)));
+      setUnreadCount((c) => Math.max(0, c - 1));
+    } catch {
+      // ignore
+    }
+  }
+
   const navClass = ({ isActive }) =>
     `px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
       isActive ? 'bg-[#1B4332] text-[#FAF6F0]' : 'text-[#1F2421] hover:bg-[#E6DCCD]/60'
@@ -77,7 +101,7 @@ export default function Navbar() {
             Trang chủ
           </NavLink>
           <NavLink to="/services" className={navClass}>
-            Dịch vụ
+            Dịch vụ & Gói
           </NavLink>
           <NavLink to="/consultation" className={navClass}>
             <span className="inline-flex items-center gap-1">
@@ -108,7 +132,7 @@ export default function Navbar() {
         {/* Right actions */}
         <div className="flex items-center gap-2">
           {user && (
-            <div className="relative">
+            <div className="relative" ref={notifContainerRef}>
               <button
                 onClick={() => setNotifOpen((v) => !v)}
                 className="relative p-2 rounded-lg hover:bg-[#E6DCCD]/60 text-[#1B4332]"
@@ -122,20 +146,29 @@ export default function Navbar() {
                 )}
               </button>
 
+              {/* U-03: Responsive mobile (fixed inset-x-3 trên màn hình nhỏ 360px, không tràn mép trái) */}
               {notifOpen && (
-                <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white border border-[#E6DCCD] rounded-2xl shadow-xl p-3 z-50">
+                <div className="fixed inset-x-3 top-16 sm:inset-x-auto sm:absolute sm:right-0 sm:top-auto sm:mt-2 sm:w-96 bg-white border border-[#E6DCCD] rounded-2xl shadow-xl p-3 z-50">
                   <div className="flex items-center justify-between pb-2 border-b border-stone-100">
                     <span className="text-sm font-bold text-[#1B4332]">Thông báo ({unreadCount} mới)</span>
-                    <button onClick={markAllRead} className="text-xs text-[#2D6A4F] hover:underline">
-                      Đánh dấu đã đọc
-                    </button>
+                    {unreadCount > 0 && (
+                      <button onClick={markAllRead} className="text-xs text-[#2D6A4F] hover:underline font-medium">
+                        Đánh dấu tất cả đã đọc
+                      </button>
+                    )}
                   </div>
                   <div className="max-h-72 overflow-y-auto divide-y divide-stone-100 mt-1">
                     {notifications.length === 0 ? (
                       <p className="text-xs text-stone-500 py-6 text-center">Chưa có thông báo nào</p>
                     ) : (
                       notifications.slice(0, 12).map((n) => (
-                        <div key={n.id} className={`py-2.5 px-1 text-xs ${n.is_read ? 'opacity-70' : 'bg-[#FAF6F0]/70 rounded-lg px-2'}`}>
+                        <div
+                          key={n.id}
+                          onClick={() => markOneRead(n)}
+                          className={`py-2.5 px-2 text-xs transition ${
+                            n.is_read ? 'opacity-70' : 'bg-[#FAF6F0]/80 rounded-lg cursor-pointer hover:bg-[#E6F0EA]/60'
+                          }`}
+                        >
                           <div className="font-semibold text-[#1B4332]">{n.title}</div>
                           <div className="text-[#4F5952] mt-0.5 leading-relaxed">{n.message}</div>
                           <div className="text-[10px] text-stone-400 mt-1">{n.created_at}</div>
@@ -209,7 +242,7 @@ export default function Navbar() {
             Trang chủ
           </NavLink>
           <NavLink to="/services" onClick={() => setMenuOpen(false)} className="block px-3 py-2 rounded-lg text-sm font-medium hover:bg-[#E6DCCD]/50">
-            Dịch vụ
+            Dịch vụ & Gói
           </NavLink>
           <NavLink to="/consultation" onClick={() => setMenuOpen(false)} className="block px-3 py-2 rounded-lg text-sm font-medium hover:bg-[#E6DCCD]/50">
             Tư vấn tự động

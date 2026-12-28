@@ -11,6 +11,11 @@ export function escapeHtml(value) {
 }
 
 export async function sendTelegramMessage(text) {
+  // C-02: Trong môi trường test tự động, không bắn request mạng thật ra api.telegram.org
+  if (process.env.NODE_ENV === 'test' && process.env.ALLOW_REAL_TELEGRAM_IN_TEST !== 'true') {
+    return { sent: false, skipped: true, reason: 'Bỏ qua gọi mạng Telegram thật trong môi trường test' };
+  }
+
   const settings = getAllSettings();
   const token = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
   const chatId = (process.env.TELEGRAM_CHAT_ID || settings.telegram_chat_id || '').trim();
@@ -63,6 +68,7 @@ export function createNotification({
     const tgText = `<b>[Sen Việt Spa] ${safeTitle}</b>\n${safeMessage}${safeCode ? `\nMã lịch: <code>${safeCode}</code>` : ''}`;
     sendTelegramMessage(tgText)
       .then((res) => {
+        if (!db.isOpen) return;
         if (res.sent) {
           db.prepare('UPDATE notifications SET telegram_sent = 1 WHERE id = ?').run(info.lastInsertRowid);
         } else if (!res.skipped) {
@@ -76,6 +82,7 @@ export function createNotification({
         }
       })
       .catch((err) => {
+        if (!db.isOpen) return;
         console.error('[Telegram] Lỗi bất ngờ khi gửi thông báo:', err.message);
         try {
           logAudit({

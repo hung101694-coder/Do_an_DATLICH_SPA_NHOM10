@@ -123,7 +123,7 @@ CREATE TABLE IF NOT EXISTS package_installments (
   percent INTEGER NOT NULL,
   amount INTEGER NOT NULL,
   due_before_session INTEGER NOT NULL,
-  status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'PAID')),
+  status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'PAID', 'CANCELLED')),
   confirmed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
   paid_at TEXT
 );
@@ -159,6 +159,7 @@ CREATE TABLE IF NOT EXISTS appointments (
   deposit_paid INTEGER NOT NULL DEFAULT 0,
   remaining_amount INTEGER NOT NULL DEFAULT 0,
   refund_amount INTEGER NOT NULL DEFAULT 0,
+  max_refund_cap INTEGER,
   payment_mode TEXT NOT NULL DEFAULT 'COUNTER' CHECK (payment_mode IN ('COUNTER', 'DEPOSIT_30', 'PREPAY_100', 'PACKAGE', 'WARRANTY')),
   deposit_reported_at TEXT,
   hold_expires_at TEXT,
@@ -264,3 +265,18 @@ CREATE TABLE IF NOT EXISTS notifications (
   is_read INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
+
+-- P-02: Bổ sung Index cho các bảng truy vấn tần suất cao (polling, thanh toán, đánh giá, khiếu nại, gói)
+CREATE INDEX IF NOT EXISTS idx_appointments_pkg ON appointments(customer_package_id, status);
+CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(recipient_user_id, is_read, id DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_role_read ON notifications(recipient_role, is_read, id DESC);
+CREATE INDEX IF NOT EXISTS idx_payments_appt_status ON payments(appointment_id, status);
+CREATE INDEX IF NOT EXISTS idx_payments_pkg_status ON payments(customer_package_id, status);
+CREATE INDEX IF NOT EXISTS idx_payments_confirmed_at ON payments(status, confirmed_at);
+CREATE INDEX IF NOT EXISTS idx_reviews_service_hidden ON reviews(service_id, is_hidden);
+CREATE INDEX IF NOT EXISTS idx_reviews_tech_hidden ON reviews(technician_id, is_hidden);
+CREATE INDEX IF NOT EXISTS idx_complaints_customer ON complaints(customer_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_complaints_inspector ON complaints(inspector_technician_id, status);
+CREATE INDEX IF NOT EXISTS idx_complaints_appt ON complaints(appointment_id);
+CREATE INDEX IF NOT EXISTS idx_pkg_installments_cp ON package_installments(customer_package_id, installment_no);
+CREATE INDEX IF NOT EXISTS idx_customer_packages_cust ON customer_packages(customer_id, status);

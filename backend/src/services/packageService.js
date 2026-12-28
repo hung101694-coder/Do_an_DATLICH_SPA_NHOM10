@@ -21,8 +21,7 @@ export function addMonthsDateStr(months) {
 
 /**
  * Tự động đồng bộ trạng thái COMPLETED và EXPIRED cho customer_packages:
- * - COMPLETED: remaining_sessions <= 0 và không còn lịch hẹn nào đang mở (HOLD/CONFIRMED/CHECKED_IN/IN_PROGRESS).
- * - EXPIRED: đang ACTIVE và expires_at < hôm nay.
+ * - Chỉ chạy ghi DB nếu thật sự có bản ghi cần chuyển trạng thái (P-02).
  */
 export function syncPackageStatuses() {
   const todayStr = getLocalTodayDateStr();
@@ -85,10 +84,17 @@ export function syncPackageStatuses() {
 }
 
 /**
- * Tạo gói 1 buổi tặng 0đ (customer_packages) khi duyệt phương án GIFT_SESSION cho khiếu nại.
+ * C-01: Hàm dùng chung tạo gói buổi tặng 0đ (mã GIFT-<ticketCode>) khi duyệt GIFT_SESSION.
  * Gọi bên trong transaction của complaints.js.
  */
-export function createGiftSessionPackage({ customerId, serviceId, complaintTicketCode, actor }) {
+export function createGiftSessionPackage({ customerId, serviceId, complaintTicketCode, giftSessions = 1, actor }) {
+  const sessionsCount = Number(giftSessions);
+  if (!Number.isInteger(sessionsCount) || sessionsCount < 1 || sessionsCount > 10) {
+    const err = new Error('Số buổi tặng (giftSessions) phải là số nguyên từ 1 đến 10');
+    err.status = 400;
+    throw err;
+  }
+
   const svc = db.prepare('SELECT * FROM services WHERE id = ?').get(Number(serviceId));
   if (!svc) {
     const err = new Error('Không tìm thấy dịch vụ gốc để tạo buổi tặng');
@@ -108,7 +114,7 @@ export function createGiftSessionPackage({ customerId, serviceId, complaintTicke
       )
       .run(
         giftDefCode,
-        `Buổi tặng bảo hành: ${svc.name}`,
+        `Buổi tặng bảo hành - ${svc.name}`,
         `Buổi dịch vụ tặng 0đ từ quy trình giải quyết khiếu nại / bảo hành (${svc.name}).`,
         svc.id,
         svc.price
@@ -116,20 +122,16 @@ export function createGiftSessionPackage({ customerId, serviceId, complaintTicke
     pkgDef = db.prepare('SELECT * FROM packages WHERE id = ?').get(defInfo.lastInsertRowid);
   }
 
-  let packageCode = `TANG-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
-  while (db.prepare('SELECT 1 FROM customer_packages WHERE package_code = ?').get(packageCode)) {
-    packageCode = `TANG-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
-  }
-
+  const packageCode = `GIFT-${complaintTicketCode}`;
   const expiresAt = addMonthsDateStr(6);
   const cpInfo = db
     .prepare(
       `INSERT INTO customer_packages (
         package_code, customer_id, package_id, payment_plan, total_sessions, remaining_sessions,
         total_price, paid_amount, expires_at, status
-      ) VALUES (?, ?, ?, 'ONE_TIME', 1, 1, 0, 0, ?, 'ACTIVE')`
+      ) VALUES (?, ?, ?, 'ONE_TIME', ?, ?, 0, 0, ?, 'ACTIVE')`
     )
-    .run(packageCode, Number(customerId), pkgDef.id, expiresAt);
+    .run(packageCode, Number(customerId), pkgDef.id, sessionsCount, sessionsCount, expiresAt);
 
   db.prepare(
     `INSERT INTO package_installments (
@@ -142,15 +144,15 @@ export function createGiftSessionPackage({ customerId, serviceId, complaintTicke
     action: 'ISSUE_GIFT_SESSION',
     entityType: 'CUSTOMER_PACKAGE',
     entityId: packageCode,
-    detail: { complaintTicketCode, serviceId: svc.id, serviceName: svc.name, expiresAt }
+    detail: { complaintTicketCode, serviceId: svc.id, serviceName: svc.name, sessionsCount, expiresAt }
   });
 
   createNotification({
     channel: 'CUSTOMER_REMINDER',
     recipientRole: 'CUSTOMER',
     recipientUserId: Number(customerId),
-    title: `Bạn được tặng 1 buổi miễn phí (${packageCode})`,
-    message: `Phiếu khiếu nại ${complaintTicketCode} đã được duyệt phương án Tặng 1 buổi "${svc.name}" (0đ, hạn dùng đến ${expiresAt}). Bạn có thể dùng mã gói ${packageCode} để đặt lịch ngay.`,
+    title: `Bạn được tặng ${sessionsCount} buổi miễn phí (${packageCode})`,
+    message: `Phiếu khiếu nại ${complaintTicketCode} đã được duyệt phương án Tặng ${sessionsCount} buổi "${svc.name}" (0đ, hạn dùng đến ${expiresAt}). Bạn có thể dùng mã gói ${packageCode} để đặt lịch ngay.`,
     bookingCode: packageCode
   });
 

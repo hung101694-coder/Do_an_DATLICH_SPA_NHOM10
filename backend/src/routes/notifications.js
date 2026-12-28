@@ -5,50 +5,66 @@ import { runReminderSweep } from '../services/notificationService.js';
 
 const router = Router();
 
-router.get('/', authenticate, (req, res) => {
-  let rows;
-  if (req.user.role === 'CUSTOMER') {
-    rows = db
-      .prepare('SELECT * FROM notifications WHERE recipient_user_id = ? ORDER BY id DESC LIMIT 40')
-      .all(req.user.id);
-  } else if (req.user.role === 'TECHNICIAN') {
-    rows = db
-      .prepare(
-        `SELECT * FROM notifications
-         WHERE recipient_user_id = ? OR (recipient_role IN ('TECHNICIAN', 'ALL') AND recipient_user_id IS NULL)
-         ORDER BY id DESC LIMIT 40`
-      )
-      .all(req.user.id);
-  } else if (req.user.role === 'RECEPTIONIST') {
-    rows = db
-      .prepare(
-        `SELECT * FROM notifications
-         WHERE recipient_role IN ('RECEPTIONIST', 'ALL')
-         ORDER BY id DESC LIMIT 40`
-      )
-      .all();
-  } else {
-    rows = db.prepare('SELECT * FROM notifications ORDER BY id DESC LIMIT 60').all();
+/**
+ * S-02: Đồng nhất điều kiện quyền sở hữu thông báo giữa GET /, PATCH /:id/read và POST /read-all:
+ * - CUSTOMER chỉ thấy / đánh dấu thông báo gắn đúng recipient_user_id của mình.
+ * - RECEPTIONIST / TECHNICIAN / ADMIN chỉ thấy / đánh dấu thông báo gắn riêng cho user_id của mình
+ *   HOẶC thông báo chung của vai trò mình (recipient_user_id IS NULL AND recipient_role IN (role, 'ALL')).
+ *   Không ghi đè chéo thông báo riêng của KTV khác và không làm kẹt badge đỏ của Admin.
+ */
+function buildOwnershipFilter(user) {
+  if (user.role === 'CUSTOMER') {
+    return {
+      clause: 'recipient_user_id = ?',
+      params: [user.id]
+    };
   }
+  return {
+    clause: `(recipient_user_id = ? OR (recipient_user_id IS NULL AND recipient_role IN (?, 'ALL')))`,
+    params: [user.id, user.role]
+  };
+}
 
-  const unreadCount = rows.filter((r) => !r.is_read).length;
-  res.json({ notifications: rows, unreadCount });
+router.get('/', authenticate, (req, res) => {
+  const { clause, params } = buildOwnershipFilter(req.user);
+  const limit = req.user.role === 'ADMIN' ? 60 : 40;
+  const rows = db
+    .prepare(`SELECT * FROM notifications WHERE ${clause} ORDER BY id DESC LIMIT ?`)
+    .all(...params, limit);
+
+  const unreadRow = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM notifications WHERE (${clause}) AND is_read = 0`)
+    .get(...params);
+
+  res.json({ notifications: rows, unreadCount: unreadRow.cnt });
 });
 
 router.patch('/:id/read', authenticate, (req, res) => {
-  db.prepare('UPDATE notifications SET is_read = 1 WHERE id = ?').run(Number(req.params.id));
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'Mã thông báo không hợp lệ' });
+  }
+
+  const existing = db.prepare('SELECT id FROM notifications WHERE id = ?').get(id);
+  if (!existing) {
+    return res.status(404).json({ error: 'Không tìm thấy thông báo' });
+  }
+
+  const { clause, params } = buildOwnershipFilter(req.user);
+  const result = db
+    .prepare(`UPDATE notifications SET is_read = 1 WHERE id = ? AND (${clause})`)
+    .run(id, ...params);
+
+  if (result.changes === 0) {
+    return res.status(403).json({ error: 'Bạn không có quyền thao tác trên thông báo này' });
+  }
+
   res.json({ ok: true });
 });
 
 router.post('/read-all', authenticate, (req, res) => {
-  if (req.user.role === 'CUSTOMER') {
-    db.prepare('UPDATE notifications SET is_read = 1 WHERE recipient_user_id = ?').run(req.user.id);
-  } else {
-    db.prepare('UPDATE notifications SET is_read = 1 WHERE recipient_role = ? OR recipient_user_id = ?').run(
-      req.user.role,
-      req.user.id
-    );
-  }
+  const { clause, params } = buildOwnershipFilter(req.user);
+  db.prepare(`UPDATE notifications SET is_read = 1 WHERE (${clause}) AND is_read = 0`).run(...params);
   res.json({ ok: true });
 });
 

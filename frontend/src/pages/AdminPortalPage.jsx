@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { BarChart3, Settings, Users, Sparkles, MessageSquare, ShieldAlert, ClipboardList, Plus, EyeOff, Eye, Send, X } from 'lucide-react';
+import { BarChart3, Settings, Users, Sparkles, MessageSquare, ShieldAlert, ClipboardList, Plus, EyeOff, Eye, Send, RefreshCw, X } from 'lucide-react';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import { apiFetch } from '../lib/api.js';
-import { COMPLAINT_STATUS_META, CONTRAINDICATIONS, GOALS, RESOLUTION_LABELS, ROLE_META, SKIN_TYPES, formatVnd, getDateOffsetStr } from '../lib/format.js';
+import { COMPLAINT_STATUS_META, CONTRAINDICATIONS, GOALS, RESOLUTION_LABELS, ROLE_META, SKIN_TYPES, formatVnd, getDateOffsetStr, getTodayDateStr } from '../lib/format.js';
+import { useAuth } from '../context/AuthContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
+import ConfirmModal from '../components/ConfirmModal.jsx';
 
 export default function AdminPortalPage() {
+  const { user: currentUser } = useAuth();
   const { showToast } = useToast();
   const [tab, setTab] = useState('dashboard');
 
@@ -25,28 +28,53 @@ export default function AdminPortalPage() {
   const [hideReason, setHideReason] = useState('');
   const [warrantyModal, setWarrantyModal] = useState(null);
   const [warrantyDate, setWarrantyDate] = useState(getDateOffsetStr(1));
-  const [warrantyMinute, setWarrantyMinute] = useState(600);
+  const [warrantyMinute, setWarrantyMinute] = useState(null);
+  const [warrantySlots, setWarrantySlots] = useState([]);
+  const [loadingWarrantySlots, setLoadingWarrantySlots] = useState(false);
   const [newUser, setNewUser] = useState({ full_name: '', email: '', phone: '', role: 'TECHNICIAN', specialty: '' });
-  
+  const [busyKey, setBusyKey] = useState(null);
+  const [confirmDialog, setConfirmDialog] = useState(null);
 
-  function loadDashboard(range = revenueRange) {
-    apiFetch(`/admin/dashboard?range=${range}`).then(setDashboard).catch(() => {});
+  function loadDashboard(range = revenueRange, noCache = false) {
+    apiFetch(`/admin/dashboard?range=${range}`, { noCache }).then(setDashboard).catch(() => {});
   }
-  function loadAll() {
-    loadDashboard();
-    apiFetch('/services?includeInactive=true').then((d) => setServices(d.services || [])).catch(() => {});
-    apiFetch('/admin/settings').then((d) => setSettings(d.settings)).catch(() => {});
-    apiFetch('/admin/users').then((d) => setUsers(d.users || [])).catch(() => {});
-    apiFetch('/admin/technicians').then((d) => setTechnicians(d.technicians || [])).catch(() => {});
-    apiFetch('/admin/rooms').then((d) => setRooms(d.rooms || [])).catch(() => {});
-    apiFetch('/reviews').then((d) => setReviews(d.reviews || [])).catch(() => {});
-    apiFetch('/complaints').then((d) => setComplaints(d.complaints || [])).catch(() => {});
-    apiFetch('/admin/audit-logs').then((d) => setAuditLogs(d.logs || [])).catch(() => {});
+  function loadAll({ noCache = false } = {}) {
+    loadDashboard(revenueRange, noCache);
+    apiFetch('/services?includeInactive=true', { noCache }).then((d) => setServices(d.services || [])).catch(() => {});
+    apiFetch('/admin/settings', { noCache }).then((d) => setSettings(d.settings)).catch(() => {});
+    apiFetch('/admin/users', { noCache }).then((d) => setUsers(d.users || [])).catch(() => {});
+    apiFetch('/admin/technicians', { noCache }).then((d) => setTechnicians(d.technicians || [])).catch(() => {});
+    apiFetch('/admin/rooms', { noCache }).then((d) => setRooms(d.rooms || [])).catch(() => {});
+    apiFetch('/reviews', { noCache }).then((d) => setReviews(d.reviews || [])).catch(() => {});
+    apiFetch('/complaints', { noCache }).then((d) => setComplaints(d.complaints || [])).catch(() => {});
+    apiFetch('/admin/audit-logs', { noCache }).then((d) => setAuditLogs(d.logs || [])).catch(() => {});
   }
 
   useEffect(() => {
     loadAll();
   }, []);
+
+  // U-03: Nạp khung giờ trống thực tế của dịch vụ & KTV khi mở modal đặt lịch bảo hành
+  useEffect(() => {
+    if (!warrantyModal || !warrantyDate) return;
+    setLoadingWarrantySlots(true);
+    setWarrantyMinute(null);
+    const qs = new URLSearchParams({
+      serviceId: String(warrantyModal.service_id),
+      date: warrantyDate
+    });
+    if (warrantyModal.inspector_technician_id) {
+      qs.set('technicianId', String(warrantyModal.inspector_technician_id));
+    }
+    apiFetch(`/appointments/slots?${qs.toString()}`)
+      .then((d) => {
+        const list = d.slots || [];
+        setWarrantySlots(list);
+        if (list.length > 0) setWarrantyMinute(list[0].startMinute);
+      })
+      .catch(() => setWarrantySlots([]))
+      .finally(() => setLoadingWarrantySlots(false));
+  }, [warrantyModal, warrantyDate]);
 
   async function saveSettings(e) {
     e.preventDefault();
@@ -137,51 +165,97 @@ export default function AdminPortalPage() {
     }
   }
 
-  async function approveComplaint(complaintId, resolutionType) {
-    let extraCost = 0;
-    let resolutionNote = `Quản lý duyệt phương án ${RESOLUTION_LABELS[resolutionType]}`;
-
+  // U-02: Dùng ConfirmModal chuẩn thay cho window.prompt thô và chống bấm đúp
+  function approveComplaint(complaintId, resolutionType) {
     if (resolutionType === 'PARTIAL_REFUND') {
-      const raw = window.prompt('Nhập số tiền hoàn lại cho khách (VNĐ, > 0):', '100000');
-      if (raw === null) return;
-      extraCost = Number(raw);
-      if (!Number.isFinite(extraCost) || extraCost <= 0) {
-        showToast('Số tiền hoàn phải lớn hơn 0', 'error');
-        return;
-      }
-      resolutionNote = `Hoàn tiền một phần ${formatVnd(extraCost)}`;
-    } else if (resolutionType === 'REJECT') {
-      const reason = window.prompt('Nhập lý do từ chối khiếu nại (bắt buộc):');
-      if (reason === null) return;
-      if (!reason.trim()) {
-        showToast('Bắt buộc nhập lý do khi từ chối khiếu nại', 'error');
-        return;
-      }
-      resolutionNote = reason.trim();
+      setConfirmDialog({
+        title: 'Duyệt hoàn tiền một phần (PARTIAL_REFUND)',
+        description: 'Khoản hoàn tiền sẽ được ghi trực tiếp vào bảng Thanh toán và không được vượt quá tổng tiền thực thu của lịch hẹn gốc.',
+        confirmText: 'Duyệt & Ghi hoàn tiền',
+        tone: 'gold',
+        inputLabel: 'Số tiền hoàn lại cho khách (VNĐ)',
+        inputType: 'number',
+        inputPlaceholder: 'VD: 100000',
+        inputRequired: true,
+        defaultValue: '100000',
+        onRun: async (rawVal) => {
+          const extraCost = Number(rawVal);
+          if (!Number.isFinite(extraCost) || extraCost <= 0) {
+            throw new Error('Số tiền hoàn phải lớn hơn 0');
+          }
+          await apiFetch(`/complaints/${complaintId}/approve`, {
+            method: 'PATCH',
+            body: JSON.stringify({
+              resolutionType,
+              resolutionNote: `Hoàn tiền một phần ${formatVnd(extraCost)}`,
+              extraCost
+            })
+          });
+          showToast(`Đã duyệt hoàn tiền ${formatVnd(extraCost)}!`, 'success');
+        }
+      });
+      return;
     }
 
-    try {
-      const res = await apiFetch(`/complaints/${complaintId}/approve`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          resolutionType,
-          resolutionNote,
-          extraCost
-        })
+    if (resolutionType === 'REJECT') {
+      setConfirmDialog({
+        title: 'Từ chối phiếu khiếu nại',
+        description: 'Vui lòng nhập rõ lý do từ chối dựa trên kết quả kiểm tra độc lập của KTV.',
+        confirmText: 'Xác nhận từ chối',
+        tone: 'danger',
+        inputLabel: 'Lý do từ chối khiếu nại',
+        inputType: 'textarea',
+        inputPlaceholder: 'Nhập lý do phản hồi cho khách hàng...',
+        inputRequired: true,
+        defaultValue: '',
+        onRun: async (reason) => {
+          await apiFetch(`/complaints/${complaintId}/approve`, {
+            method: 'PATCH',
+            body: JSON.stringify({
+              resolutionType,
+              resolutionNote: reason.trim(),
+              extraCost: 0
+            })
+          });
+          showToast('Đã từ chối phiếu khiếu nại & gửi phản hồi cho khách.', 'info');
+        }
       });
-      if (resolutionType === 'GIFT_SESSION' && res.giftPackage?.package_code) {
-        showToast(`Đã duyệt tặng 1 buổi 0đ (Mã gói: ${res.giftPackage.package_code})!`, 'success');
-      } else {
-        showToast('Đã duyệt phương án xử lý khiếu nại!', 'success');
-      }
-      loadAll();
-    } catch (err) {
-      showToast(err.message, 'error');
+      return;
     }
+
+    setConfirmDialog({
+      title:
+        resolutionType === 'GIFT_SESSION'
+          ? 'Duyệt tặng 1 buổi dịch vụ miễn phí (0đ)'
+          : 'Duyệt làm lại miễn phí (REDO_FREE)',
+      description:
+        resolutionType === 'GIFT_SESSION'
+          ? 'Hệ thống sẽ tự động cấp 1 gói buổi tặng 0đ (hạn 6 tháng) vào tài khoản khách hàng.'
+          : 'Sau khi duyệt, Quản lý hoặc Lễ tân sẽ xếp lịch bảo hành 0đ cho khách.',
+      confirmText: 'Xác nhận duyệt phương án',
+      tone: 'primary',
+      onRun: async () => {
+        const res = await apiFetch(`/complaints/${complaintId}/approve`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            resolutionType,
+            resolutionNote: `Quản lý duyệt phương án ${RESOLUTION_LABELS[resolutionType]}`,
+            extraCost: 0
+          })
+        });
+        if (resolutionType === 'GIFT_SESSION' && res.giftPackage?.package_code) {
+          showToast(`Đã duyệt tặng 1 buổi 0đ (Mã gói: ${res.giftPackage.package_code})!`, 'success');
+        } else {
+          showToast('Đã duyệt phương án xử lý khiếu nại!', 'success');
+        }
+      }
+    });
   }
 
   async function createWarrantyBooking(e) {
     e.preventDefault();
+    if (warrantyMinute === null || busyKey) return;
+    setBusyKey('warranty');
     try {
       const res = await apiFetch(`/complaints/${warrantyModal.id}/warranty-booking`, {
         method: 'POST',
@@ -193,34 +267,61 @@ export default function AdminPortalPage() {
       });
       showToast(`Đã tạo lịch bảo hành 0đ: ${res.warrantyAppointment.booking_code}`, 'success');
       setWarrantyModal(null);
-      loadAll();
+      loadAll({ noCache: true });
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setBusyKey(null);
     }
   }
 
   async function createUser(e) {
     e.preventDefault();
+    if (busyKey) return;
+    setBusyKey('createUser');
     try {
       await apiFetch('/admin/users', { method: 'POST', body: JSON.stringify(newUser) });
       showToast('Đã tạo tài khoản nhân sự mới (Mật khẩu mặc định: 123456)', 'success');
       setNewUser({ full_name: '', email: '', phone: '', role: 'TECHNICIAN', specialty: '' });
-      loadAll();
+      loadAll({ noCache: true });
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setBusyKey(null);
     }
   }
 
-  async function updateUserRole(u, role, isActive) {
+  function updateUserRole(u, role, isActive) {
+    if (u.id === currentUser?.id) {
+      showToast('Không thể tự khóa hoặc đổi vai trò tài khoản Admin đang đăng nhập', 'error');
+      return;
+    }
+    setConfirmDialog({
+      title: `Cập nhật tài khoản ${u.full_name}`,
+      description: `Vai trò mới: ${ROLE_META[role]?.label || role}\nTrạng thái: ${isActive ? 'Hoạt động' : 'Tạm khóa đăng nhập'}`,
+      confirmText: 'Xác nhận cập nhật',
+      tone: isActive ? 'primary' : 'danger',
+      onRun: async () => {
+        await apiFetch(`/admin/users/${u.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({ role, is_active: isActive })
+        });
+        showToast(`Đã cập nhật tài khoản ${u.full_name}`, 'success');
+      }
+    });
+  }
+
+  async function handleConfirmDialogSubmit(inputVal) {
+    if (!confirmDialog || busyKey) return;
+    setBusyKey('dialog');
     try {
-      await apiFetch(`/admin/users/${u.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ role, is_active: isActive })
-      });
-      showToast(`Đã cập nhật tài khoản ${u.full_name}`, 'success');
-      loadAll();
+      await confirmDialog.onRun(inputVal);
+      setConfirmDialog(null);
+      loadAll({ noCache: true });
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setBusyKey(null);
     }
   }
 
@@ -236,11 +337,20 @@ export default function AdminPortalPage() {
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8">
-      <div className="mb-6">
-        <h1 className="text-2xl sm:text-3xl font-bold text-[#1B4332]">Quản trị Chủ Spa (Admin)</h1>
-        <p className="text-xs sm:text-sm text-[#4F5952]">
-          Toàn quyền điều hành: Dashboard doanh thu, cấu hình luật tư vấn, phân quyền, kiểm duyệt đánh giá và xử lý khiếu nại.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#1B4332]">Quản trị Chủ Spa (Admin)</h1>
+          <p className="text-xs sm:text-sm text-[#4F5952]">
+            Toàn quyền điều hành: Dashboard doanh thu, cấu hình luật tư vấn, phân quyền, kiểm duyệt đánh giá và xử lý khiếu nại.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => loadAll({ noCache: true })}
+          className="px-3.5 py-2 rounded-xl border border-[#E6DCCD] text-[#1B4332] text-xs font-semibold hover:bg-[#F3ECE1] inline-flex items-center gap-1.5"
+        >
+          <RefreshCw className="w-3.5 h-3.5" /> Làm mới dữ liệu
+        </button>
       </div>
 
       <div className="flex flex-wrap gap-2 mb-6 border-b border-[#E6DCCD] pb-3">
@@ -633,31 +743,46 @@ export default function AdminPortalPage() {
             </form>
 
             <div className="space-y-2 max-h-96 overflow-y-auto text-xs">
-              {users.map((u) => (
-                <div key={u.id} className="flex items-center justify-between p-2.5 rounded-xl bg-white border border-[#E6DCCD]">
-                  <div>
-                    <div className="font-bold text-[#1B4332]">{u.full_name}</div>
-                    <div className="text-[#4F5952]">{u.email} • {u.phone}</div>
+              {users.map((u) => {
+                const isSelf = u.id === currentUser?.id;
+                return (
+                  <div key={u.id} className="flex items-center justify-between p-2.5 rounded-xl bg-white border border-[#E6DCCD]">
+                    <div>
+                      <div className="font-bold text-[#1B4332]">
+                        {u.full_name}
+                        {isSelf && (
+                          <span className="ml-1.5 text-[10px] px-2 py-0.5 rounded-full bg-[#E6F0EA] text-[#1B4332]">
+                            Bạn
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[#4F5952]">{u.email} • {u.phone}</div>
+                    </div>
+                    {/* S-06: Khóa thao tác tự hạ quyền hoặc tự khóa tài khoản Admin đang đăng nhập */}
+                    <div className="flex items-center gap-2">
+                      <select
+                        disabled={isSelf || Boolean(busyKey)}
+                        value={u.role}
+                        onChange={(e) => updateUserRole(u, e.target.value, Boolean(u.is_active))}
+                        className="px-2 py-1 rounded-lg border border-[#E6DCCD] bg-[#FAF6F0] disabled:opacity-50"
+                      >
+                        {Object.entries(ROLE_META).map(([k, v]) => (
+                          <option key={k} value={k}>{v.label}</option>
+                        ))}
+                      </select>
+                      <button
+                        disabled={isSelf || Boolean(busyKey)}
+                        onClick={() => updateUserRole(u, u.role, !u.is_active)}
+                        className={`px-2.5 py-1 rounded-lg font-medium disabled:opacity-50 ${
+                          u.is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                        }`}
+                      >
+                        {u.is_active ? 'Hoạt động' : 'Đã khóa'}
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <select
-                      value={u.role}
-                      onChange={(e) => updateUserRole(u, e.target.value, Boolean(u.is_active))}
-                      className="px-2 py-1 rounded-lg border border-[#E6DCCD] bg-[#FAF6F0]"
-                    >
-                      {Object.entries(ROLE_META).map(([k, v]) => (
-                        <option key={k} value={k}>{v.label}</option>
-                      ))}
-                    </select>
-                    <button
-                      onClick={() => updateUserRole(u, u.role, !u.is_active)}
-                      className={`px-2.5 py-1 rounded-lg font-medium ${u.is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}
-                    >
-                      {u.is_active ? 'Hoạt động' : 'Đã khóa'}
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
@@ -799,35 +924,74 @@ export default function AdminPortalPage() {
         </div>
       )}
 
-      {/* Warranty Booking Modal */}
+      {/* Warranty Booking Modal — U-03: Nạp khung giờ trống thực tế từ /appointments/slots */}
       {warrantyModal && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <form onSubmit={createWarrantyBooking} className="bg-[#FAF6F0] rounded-2xl max-w-md w-full p-6 border border-[#E6DCCD] relative space-y-4">
-            <button type="button" onClick={() => setWarrantyModal(null)} className="absolute top-4 right-4 text-stone-500">
+            <button type="button" disabled={busyKey === 'warranty'} onClick={() => setWarrantyModal(null)} className="absolute top-4 right-4 text-stone-500">
               <X className="w-5 h-5" />
             </button>
             <h3 className="text-lg font-bold text-[#1B4332]">Tạo lịch Bảo hành 0đ ({warrantyModal.ticket_code})</h3>
+            <p className="text-xs text-[#4F5952]">
+              Dịch vụ: <strong>{warrantyModal.service_name}</strong> • KTV thực hiện: <strong>{warrantyModal.inspector_technician_name}</strong>
+            </p>
             <input
               type="date"
+              min={getTodayDateStr()}
               value={warrantyDate}
               onChange={(e) => setWarrantyDate(e.target.value)}
               className="w-full px-3 py-2 text-sm rounded-xl border border-[#E6DCCD] bg-white"
             />
-            <select
-              value={warrantyMinute}
-              onChange={(e) => setWarrantyMinute(Number(e.target.value))}
-              className="w-full px-3 py-2 text-sm rounded-xl border border-[#E6DCCD] bg-white"
+            {loadingWarrantySlots ? (
+              <div className="py-4 text-center text-xs text-[#4F5952]">Đang kiểm tra khung giờ trống của KTV & phòng...</div>
+            ) : warrantySlots.length === 0 ? (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 text-center">
+                Ngày {warrantyDate} KTV này không còn khung giờ hoặc phòng trống hợp lệ. Vui lòng chọn ngày khác.
+              </div>
+            ) : (
+              <div className="grid grid-cols-3 gap-2 max-h-48 overflow-y-auto">
+                {warrantySlots.map((sl) => (
+                  <button
+                    key={sl.startMinute}
+                    type="button"
+                    onClick={() => setWarrantyMinute(sl.startMinute)}
+                    className={`py-2 px-2 rounded-lg text-xs font-semibold border ${
+                      warrantyMinute === sl.startMinute
+                        ? 'bg-[#1B4332] text-white border-[#1B4332]'
+                        : 'bg-white border-[#E6DCCD] hover:border-[#C59B5F]'
+                    }`}
+                  >
+                    {sl.startTime}
+                  </button>
+                ))}
+              </div>
+            )}
+            <button
+              type="submit"
+              disabled={warrantyMinute === null || loadingWarrantySlots || busyKey === 'warranty'}
+              className="btn-primary w-full py-2.5 rounded-xl text-sm font-semibold disabled:opacity-50"
             >
-              {[540, 600, 660, 840, 900, 960].map((m) => (
-                <option key={m} value={m}>{Math.floor(m / 60)}:00</option>
-              ))}
-            </select>
-            <button type="submit" className="btn-primary w-full py-2.5 rounded-xl text-sm font-semibold">
-              Xếp lịch bảo hành miễn phí
+              {busyKey === 'warranty' ? 'Đang xếp lịch...' : 'Xếp lịch bảo hành miễn phí'}
             </button>
           </form>
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(confirmDialog)}
+        title={confirmDialog?.title}
+        description={confirmDialog?.description}
+        confirmText={confirmDialog?.confirmText}
+        tone={confirmDialog?.tone}
+        inputLabel={confirmDialog?.inputLabel}
+        inputType={confirmDialog?.inputType}
+        inputPlaceholder={confirmDialog?.inputPlaceholder}
+        inputRequired={confirmDialog?.inputRequired}
+        defaultValue={confirmDialog?.defaultValue}
+        loading={busyKey === 'dialog'}
+        onConfirm={handleConfirmDialogSubmit}
+        onClose={() => !busyKey && setConfirmDialog(null)}
+      />
     </div>
   );
 }

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const tmpDb = path.join(os.tmpdir(), `senviet-p034-${Date.now()}.db`);
+process.env.NODE_ENV = 'test';
 process.env.DB_PATH = tmpDb;
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret-key-for-p0-3-4-verification-2026';
 
@@ -224,15 +225,42 @@ async function run() {
   assert.equal(closed1.status, 200);
   assert.equal(closed1.data.complaint.status, 'RESOLVED');
 
-  // PARTIAL_REFUND creates actual REFUND payment in payments table!
+  // B-02: Duplicate complaint on the same appointment (already RESOLVED) must be blocked with 409!
+  const dupComplaint = await api('/complaints', {
+    method: 'POST',
+    token: cust1.token,
+    body: { appointmentId: origAppt.id, description: 'Khiếu nại trùng trên cùng lịch hẹn', severity: 'LOW' }
+  });
+  assert.equal(dupComplaint.status, 409, 'Duplicate complaint on same appointment must return 409');
+
+  // PARTIAL_REFUND creates actual REFUND payment in payments table (using another completed appointment of cust1)!
+  const secondPaidAppt = db
+    .prepare(
+      `SELECT id FROM appointments
+       WHERE customer_id = ? AND status = 'PAID'
+         AND completed_at >= datetime('now', 'localtime', '-6 days')
+         AND id NOT IN (SELECT appointment_id FROM complaints)
+       ORDER BY completed_at DESC LIMIT 1`
+    )
+    .get(cust1.user.id);
+  assert.ok(secondPaidAppt, 'Expected a second paid appointment for cust1');
+
   const c2Res = await api('/complaints', {
     method: 'POST',
     token: cust1.token,
-    body: { appointmentId: origAppt.id, description: 'Test hoàn tiền một phần', severity: 'MEDIUM' }
+    body: { appointmentId: secondPaidAppt.id, description: 'Test hoàn tiền một phần', severity: 'MEDIUM' }
   });
+  assert.equal(c2Res.status, 201, JSON.stringify(c2Res.data));
   const c2 = c2Res.data.complaint;
-  await api(`/complaints/${c2.id}/assign-inspector`, { method: 'PATCH', token: admin.token, body: { inspectorTechnicianId: ktv2.user.id } });
-  await api(`/complaints/${c2.id}/inspect`, { method: 'PATCH', token: ktv2.token, body: { inspectionNotes: 'Đề xuất hoàn 100k' } });
+  const insp2 = c2.original_technician_id === ktv2.user.id ? ktv1 : ktv2;
+  assert.equal(
+    (await api(`/complaints/${c2.id}/assign-inspector`, { method: 'PATCH', token: admin.token, body: { inspectorTechnicianId: insp2.user.id } })).status,
+    200
+  );
+  assert.equal(
+    (await api(`/complaints/${c2.id}/inspect`, { method: 'PATCH', token: insp2.token, body: { inspectionNotes: 'Đề xuất hoàn 100k' } })).status,
+    200
+  );
   // PARTIAL_REFUND with extraCost = 0 or exceeding original total -> 400
   assert.equal(
     (await api(`/complaints/${c2.id}/approve`, { method: 'PATCH', token: admin.token, body: { resolutionType: 'PARTIAL_REFUND', extraCost: 0 } })).status,

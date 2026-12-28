@@ -54,15 +54,28 @@ export default function TechnicianPortalPage() {
 
   const [inspectModal, setInspectModal] = useState(null);
   const [inspectNotes, setInspectNotes] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
 
-  function loadAll() {
-    apiFetch('/appointments').then((d) => setAppointments(d.appointments || [])).catch(() => {});
-    apiFetch('/complaints').then((d) => setComplaints(d.complaints || [])).catch(() => {});
-    apiFetch('/services').then((d) => setServices(d.services || [])).catch(() => {});
+  function loadAll({ noCache = false, showSpinner = false } = {}) {
+    if (showSpinner) setLoading(true);
+    Promise.all([
+      apiFetch('/appointments', { noCache }).then((d) => setAppointments(d.appointments || [])),
+      apiFetch('/complaints', { noCache }).then((d) => setComplaints(d.complaints || [])),
+      apiFetch('/services').then((d) => setServices(d.services || []))
+    ])
+      .catch((err) => showToast(err.message || 'Không thể tải lịch KTV', 'error'))
+      .finally(() => setLoading(false));
   }
 
   useEffect(() => {
-    loadAll();
+    loadAll({ showSpinner: true });
+    // U-03: Tự động đồng bộ mỗi 15 giây để khi Lễ tân Check-in, màn hình KTV tự hiện nút Bắt đầu không cần F5
+    const id = setInterval(() => {
+      apiFetch('/appointments', { noCache: true }).then((d) => setAppointments(d.appointments || [])).catch(() => {});
+      apiFetch('/complaints', { noCache: true }).then((d) => setComplaints(d.complaints || [])).catch(() => {});
+    }, 15000);
+    return () => clearInterval(id);
   }, []);
 
   async function viewCustomerProfile(appt) {
@@ -84,6 +97,8 @@ export default function TechnicianPortalPage() {
       showToast('Vui lòng nhập ghi chú xác nhận tình trạng thực tế của khách!', 'error');
       return;
     }
+    if (busy) return;
+    setBusy(true);
     try {
       await apiFetch(`/appointments/${startModal.id}/start`, {
         method: 'POST',
@@ -95,14 +110,18 @@ export default function TechnicianPortalPage() {
       });
       showToast('Đã xác nhận an toàn & bắt đầu buổi làm!', 'success');
       setStartModal(null);
-      loadAll();
+      loadAll({ noCache: true });
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setBusy(false);
     }
   }
 
   async function handleSafetyReject(e) {
     e.preventDefault();
+    if (busy) return;
+    setBusy(true);
     try {
       await apiFetch(`/appointments/${rejectModal.id}/safety-reject`, {
         method: 'POST',
@@ -110,14 +129,18 @@ export default function TechnicianPortalPage() {
       });
       showToast('Đã từ chối dịch vụ không phù hợp & hoàn 100% cọc cho khách (BR-06)!', 'success');
       setRejectModal(null);
-      loadAll();
+      loadAll({ noCache: true });
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setBusy(false);
     }
   }
 
   async function handleCompleteSession(e) {
     e.preventDefault();
+    if (busy) return;
+    setBusy(true);
     try {
       await apiFetch(`/appointments/${completeModal.id}/complete`, {
         method: 'POST',
@@ -125,14 +148,18 @@ export default function TechnicianPortalPage() {
       });
       showToast('Đã hoàn thành buổi làm & thông báo khách xác nhận!', 'success');
       setCompleteModal(null);
-      loadAll();
+      loadAll({ noCache: true });
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setBusy(false);
     }
   }
 
   async function handleInspectComplaint(e) {
     e.preventDefault();
+    if (busy) return;
+    setBusy(true);
     try {
       await apiFetch(`/complaints/${inspectModal.id}/inspect`, {
         method: 'PATCH',
@@ -140,9 +167,11 @@ export default function TechnicianPortalPage() {
       });
       showToast('Đã ghi nhận kết quả kiểm tra khiếu nại!', 'success');
       setInspectModal(null);
-      loadAll();
+      loadAll({ noCache: true });
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -166,11 +195,20 @@ export default function TechnicianPortalPage() {
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
-      <div className="mb-6">
-        <h1 className="text-2xl sm:text-3xl font-bold text-[#1B4332]">Cổng Kỹ thuật viên (KTV)</h1>
-        <p className="text-xs sm:text-sm text-[#4F5952]">
-          Xem lịch cá nhân và bản khai an toàn của từng lịch hẹn (NFR-02). Có quyền đổi hoặc từ chối dịch vụ nếu phát hiện chống chỉ định (BR-06).
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#1B4332]">Cổng Kỹ thuật viên (KTV)</h1>
+          <p className="text-xs sm:text-sm text-[#4F5952]">
+            Xem lịch cá nhân và bản khai an toàn của từng lịch hẹn (NFR-02). Có quyền đổi hoặc từ chối dịch vụ nếu phát hiện chống chỉ định (BR-06).
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => loadAll({ noCache: true, showSpinner: true })}
+          className="px-3.5 py-2 rounded-xl border border-[#E6DCCD] text-[#1B4332] text-xs font-semibold hover:bg-[#F3ECE1] inline-flex items-center gap-1.5"
+        >
+          <RefreshCw className="w-3.5 h-3.5" /> Làm mới
+        </button>
       </div>
 
       <div className="flex gap-2 mb-6">
@@ -224,12 +262,14 @@ export default function TechnicianPortalPage() {
                 </div>
 
                 <div className="flex flex-wrap gap-2 shrink-0">
-                  <button
-                    onClick={() => viewCustomerProfile(a)}
-                    className="px-3 py-1.5 rounded-lg border border-[#1B4332] text-[#1B4332] text-xs font-medium hover:bg-[#E6F0EA] inline-flex items-center gap-1"
-                  >
-                    <FileText className="w-3.5 h-3.5" /> Bản khai & Hồ sơ khách
-                  </button>
+                  {['CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS', 'COMPLETED', 'CUSTOMER_CONFIRMED', 'PAID'].includes(a.status) && (
+                    <button
+                      onClick={() => viewCustomerProfile(a)}
+                      className="px-3 py-1.5 rounded-lg border border-[#1B4332] text-[#1B4332] text-xs font-medium hover:bg-[#E6F0EA] inline-flex items-center gap-1"
+                    >
+                      <FileText className="w-3.5 h-3.5" /> Bản khai & Hồ sơ khách
+                    </button>
+                  )}
 
                   {a.status === 'CHECKED_IN' && (
                     <>
@@ -475,10 +515,10 @@ export default function TechnicianPortalPage() {
 
             <button
               type="submit"
-              disabled={!safetyConfirmed || !safetyNote.trim()}
+              disabled={busy || !safetyConfirmed || !safetyNote.trim() || startMatchedContra.length > 0}
               className="btn-primary w-full py-2.5 rounded-xl text-sm font-semibold disabled:opacity-50"
             >
-              Xác nhận đủ điều kiện & Bắt đầu làm
+              {busy ? 'Đang xử lý...' : 'Xác nhận đủ điều kiện & Bắt đầu làm'}
             </button>
           </form>
         </div>
@@ -503,8 +543,12 @@ export default function TechnicianPortalPage() {
               placeholder="Ghi rõ lý do chống chỉ định (VD: khách đang dùng Retinol nồng độ cao / da kích ứng cấp)..."
               className="w-full px-3 py-2 text-sm rounded-xl border border-[#E6DCCD] bg-white"
             />
-            <button type="submit" className="w-full py-2.5 rounded-xl bg-rose-700 text-white text-sm font-semibold">
-              Xác nhận từ chối & Hoàn 100% cọc
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full py-2.5 rounded-xl bg-rose-700 text-white text-sm font-semibold disabled:opacity-50"
+            >
+              {busy ? 'Đang từ chối...' : 'Xác nhận từ chối & Hoàn 100% cọc'}
             </button>
           </form>
         </div>
@@ -525,8 +569,8 @@ export default function TechnicianPortalPage() {
               placeholder="Ghi chú sau buổi làm & dặn dò chăm sóc tại nhà..."
               className="w-full px-3 py-2 text-sm rounded-xl border border-[#E6DCCD] bg-white"
             />
-            <button type="submit" className="btn-primary w-full py-2.5 rounded-xl text-sm font-semibold">
-              Xác nhận Hoàn thành
+            <button type="submit" disabled={busy} className="btn-primary w-full py-2.5 rounded-xl text-sm font-semibold disabled:opacity-50">
+              {busy ? 'Đang lưu...' : 'Xác nhận Hoàn thành'}
             </button>
           </form>
         </div>
@@ -548,8 +592,8 @@ export default function TechnicianPortalPage() {
               placeholder="Mô tả hiện trạng thực tế khi kiểm tra và đề xuất hướng khắc phục..."
               className="w-full px-3 py-2 text-sm rounded-xl border border-[#E6DCCD] bg-white"
             />
-            <button type="submit" className="btn-primary w-full py-2.5 rounded-xl text-sm font-semibold">
-              Lưu kết quả kiểm tra
+            <button type="submit" disabled={busy} className="btn-primary w-full py-2.5 rounded-xl text-sm font-semibold disabled:opacity-50">
+              {busy ? 'Đang lưu...' : 'Lưu kết quả kiểm tra'}
             </button>
           </form>
         </div>

@@ -7,6 +7,8 @@ import { maskCustomerName } from './reviews.js';
 
 const router = Router();
 
+const VALID_ROOM_TYPES = new Set(['SINGLE', 'DOUBLE']);
+
 function formatServiceRow(row, minReviews = 5) {
   const ratingEligible = row.review_count >= minReviews;
   return {
@@ -83,8 +85,28 @@ router.post('/', authenticate, requireRole('ADMIN'), (req, res) => {
     contraindications = []
   } = req.body || {};
 
-  if (!code?.trim() || !name?.trim() || !category?.trim() || !duration_minutes || price === undefined) {
+  if (!code?.trim() || !name?.trim() || !category?.trim() || duration_minutes === undefined || price === undefined) {
     return res.status(400).json({ error: 'Vui lòng nhập đầy đủ mã, tên, danh mục, thời lượng và giá dịch vụ' });
+  }
+
+  const dur = Number(duration_minutes);
+  if (!Number.isInteger(dur) || dur < 15 || dur > 480) {
+    return res.status(400).json({ error: 'Thời lượng dịch vụ phải là số nguyên từ 15 đến 480 phút' });
+  }
+  const priceNum = Number(price);
+  if (!Number.isFinite(priceNum) || priceNum < 0 || !Number.isInteger(priceNum)) {
+    return res.status(400).json({ error: 'Giá dịch vụ phải là số nguyên không âm' });
+  }
+  if (!VALID_ROOM_TYPES.has(room_type)) {
+    return res.status(400).json({ error: 'Loại phòng không hợp lệ (SINGLE hoặc DOUBLE)' });
+  }
+  if (!Array.isArray(suitable_skin_types) || !Array.isArray(target_goals) || !Array.isArray(contraindications)) {
+    return res.status(400).json({ error: 'Danh sách loại da, mục tiêu và chống chỉ định phải là mảng' });
+  }
+
+  const cleanCode = code.trim().toUpperCase();
+  if (db.prepare('SELECT 1 FROM services WHERE code = ?').get(cleanCode)) {
+    return res.status(409).json({ error: `Mã dịch vụ "${cleanCode}" đã tồn tại` });
   }
 
   const info = db
@@ -95,20 +117,19 @@ router.post('/', authenticate, requireRole('ADMIN'), (req, res) => {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
     )
     .run(
-      code.trim().toUpperCase(),
+      cleanCode,
       name.trim(),
       category.trim(),
-      description,
-      benefits,
-      Number(duration_minutes),
-      Number(price),
+      String(description || ''),
+      String(benefits || ''),
+      dur,
+      priceNum,
       room_type,
       JSON.stringify(suitable_skin_types),
       JSON.stringify(target_goals),
       JSON.stringify(contraindications)
     );
 
-  // Assign default skill to all active KTVs if requested or keep configurable
   const svc = db.prepare('SELECT * FROM services WHERE id = ?').get(info.lastInsertRowid);
   logAudit({ actor: req.user, action: 'CREATE_SERVICE', entityType: 'SERVICE', entityId: svc.code, detail: { name: svc.name } });
   res.status(201).json({ service: formatServiceRow(svc) });
@@ -122,6 +143,27 @@ router.put('/:id', authenticate, requireRole('ADMIN'), (req, res) => {
   }
 
   const body = req.body || {};
+  const nextName = body.name !== undefined ? String(body.name).trim() : existing.name;
+  const nextCat = body.category !== undefined ? String(body.category).trim() : existing.category;
+  if (!nextName || !nextCat) {
+    return res.status(400).json({ error: 'Tên dịch vụ và danh mục không được để trống' });
+  }
+
+  const nextDur = body.duration_minutes !== undefined ? Number(body.duration_minutes) : existing.duration_minutes;
+  if (!Number.isInteger(nextDur) || nextDur < 15 || nextDur > 480) {
+    return res.status(400).json({ error: 'Thời lượng dịch vụ phải là số nguyên từ 15 đến 480 phút' });
+  }
+
+  const nextPrice = body.price !== undefined ? Number(body.price) : existing.price;
+  if (!Number.isFinite(nextPrice) || nextPrice < 0 || !Number.isInteger(nextPrice)) {
+    return res.status(400).json({ error: 'Giá dịch vụ phải là số nguyên không âm' });
+  }
+
+  const nextRoomType = body.room_type ?? existing.room_type;
+  if (!VALID_ROOM_TYPES.has(nextRoomType)) {
+    return res.status(400).json({ error: 'Loại phòng không hợp lệ (SINGLE hoặc DOUBLE)' });
+  }
+
   db.prepare(
     `UPDATE services
      SET name = ?, category = ?, description = ?, benefits = ?, duration_minutes = ?, price = ?,
@@ -129,16 +171,16 @@ router.put('/:id', authenticate, requireRole('ADMIN'), (req, res) => {
          is_active = ?, updated_at = datetime('now', 'localtime')
      WHERE id = ?`
   ).run(
-    body.name ?? existing.name,
-    body.category ?? existing.category,
-    body.description ?? existing.description,
-    body.benefits ?? existing.benefits,
-    body.duration_minutes !== undefined ? Number(body.duration_minutes) : existing.duration_minutes,
-    body.price !== undefined ? Number(body.price) : existing.price,
-    body.room_type ?? existing.room_type,
-    body.suitable_skin_types ? JSON.stringify(body.suitable_skin_types) : existing.suitable_skin_types,
-    body.target_goals ? JSON.stringify(body.target_goals) : existing.target_goals,
-    body.contraindications ? JSON.stringify(body.contraindications) : existing.contraindications,
+    nextName,
+    nextCat,
+    body.description !== undefined ? String(body.description) : existing.description,
+    body.benefits !== undefined ? String(body.benefits) : existing.benefits,
+    nextDur,
+    nextPrice,
+    nextRoomType,
+    Array.isArray(body.suitable_skin_types) ? JSON.stringify(body.suitable_skin_types) : existing.suitable_skin_types,
+    Array.isArray(body.target_goals) ? JSON.stringify(body.target_goals) : existing.target_goals,
+    Array.isArray(body.contraindications) ? JSON.stringify(body.contraindications) : existing.contraindications,
     body.is_active !== undefined ? (body.is_active ? 1 : 0) : existing.is_active,
     id
   );

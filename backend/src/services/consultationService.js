@@ -1,5 +1,6 @@
 import { db } from '../db/index.js';
 import { getAllSettings } from './settingsService.js';
+import { findMatchedContraindications } from './schedulingService.js';
 
 const SKIN_LABELS = {
   oily: 'da dầu',
@@ -31,15 +32,35 @@ export function recommendServices(answers = {}, userId = null) {
   };
   const minReviews = settings.min_reviews_for_ranking ?? 5;
 
-  const skinType = answers.skinType || 'normal';
+  // B-09: Nếu khách đã đăng nhập, nạp bổ sung hồ sơ sức khỏe đã lưu (medications, is_pregnant)
+  // để đồng bộ quy tắc phát hiện chống chỉ định với bước Đặt lịch (VD: Retinol 0.5%).
+  const storedProfile = userId
+    ? db.prepare('SELECT skin_type, is_pregnant, medications FROM customer_profiles WHERE user_id = ?').get(userId)
+    : null;
+
+  const skinType = answers.skinType || storedProfile?.skin_type || 'normal';
   const goals = Array.isArray(answers.goals)
     ? answers.goals
     : answers.goal
       ? [answers.goal]
       : [];
   const specialConditions = Array.isArray(answers.specialConditions)
-    ? answers.specialConditions
+    ? [...answers.specialConditions]
     : [];
+  const medications =
+    answers.medications !== undefined ? String(answers.medications || '') : storedProfile?.medications || '';
+  const isPregnant =
+    answers.isPregnant !== undefined
+      ? Boolean(answers.isPregnant)
+      : specialConditions.includes('pregnant') || (!answers.explicitNoSpecialConditions && Boolean(storedProfile?.is_pregnant));
+
+  const effectiveHealth = {
+    skinType,
+    specialConditions,
+    isPregnant,
+    medications
+  };
+
   const maxBudget = answers.maxBudget ? Number(answers.maxBudget) : null;
   const maxDuration = answers.maxDuration ? Number(answers.maxDuration) : null;
 
@@ -56,10 +77,8 @@ export function recommendServices(answers = {}, userId = null) {
     const targetGoals = JSON.parse(svc.target_goals || '[]');
     const contraindications = JSON.parse(svc.contraindications || '[]');
 
-    // BR-06 Hard Exclusion: if any special condition matches service contraindications (or sensitive skin matches sensitive contraindication)
-    const matchedContra = contraindications.filter(
-      (c) => specialConditions.includes(c) || (skinType === 'sensitive' && c === 'sensitive')
-    );
+    // BR-06 Hard Exclusion dùng chung hàm findMatchedContraindications với Đặt lịch (B-09)
+    const matchedContra = findMatchedContraindications(contraindications, effectiveHealth);
 
     if (matchedContra.length > 0) {
       excludedCount++;
@@ -116,7 +135,6 @@ export function recommendServices(answers = {}, userId = null) {
       reasons.push(`Đánh giá cao ${svc.avg_rating}/5 sao (${svc.review_count} lượt)`);
     }
 
-    // Bonus tie-breaker for exact primary goal match so results feel sharp
     if (goals[0] && targetGoals[0] === goals[0]) {
       score += 5;
     }
@@ -153,10 +171,19 @@ export function recommendServices(answers = {}, userId = null) {
 
   const recommendations = scored.slice(0, 3);
 
+  // S-03: Chỉ lưu các trường tư vấn hợp lệ vào consultation_logs (tránh ghi payload rác)
+  const sanitizedLogAnswers = {
+    skinType,
+    goals: goals.slice(0, 5),
+    specialConditions: specialConditions.slice(0, 10),
+    maxBudget,
+    maxDuration
+  };
+
   db.prepare(`
     INSERT INTO consultation_logs (user_id, answers_json, excluded_count, recommendations_json)
     VALUES (?, ?, ?, ?)
-  `).run(userId, JSON.stringify(answers), excludedCount, JSON.stringify(recommendations.map((r) => r.id)));
+  `).run(userId, JSON.stringify(sanitizedLogAnswers), excludedCount, JSON.stringify(recommendations.map((r) => r.id)));
 
   return {
     recommendations,

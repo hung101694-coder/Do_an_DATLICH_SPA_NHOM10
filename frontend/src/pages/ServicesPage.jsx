@@ -21,14 +21,23 @@ export default function ServicesPage() {
   const [detailModal, setDetailModal] = useState(null);
   const [purchasingPkg, setPurchasingPkg] = useState(null);
   const [paymentPlan, setPaymentPlan] = useState('INSTALLMENT_3');
+  const [loading, setLoading] = useState(true);
+  const [submittingPkg, setSubmittingPkg] = useState(false);
+  const [policy, setPolicy] = useState({ deposit_threshold: 500000, deposit_percent: 30 });
 
   useEffect(() => {
-    apiFetch('/services').then((d) => {
-      setServices(d.services || []);
-      setCategories(d.categories || []);
-    });
-    apiFetch('/packages').then((d) => setPackages(d.packages || [])).catch(() => {});
-  }, []);
+    setLoading(true);
+    Promise.all([
+      apiFetch('/services').then((d) => {
+        setServices(d.services || []);
+        setCategories(d.categories || []);
+      }),
+      apiFetch('/packages').then((d) => setPackages(d.packages || [])).catch(() => {}),
+      apiFetch('/admin/policy/public').then((p) => setPolicy((prev) => ({ ...prev, ...p }))).catch(() => {})
+    ])
+      .catch((err) => showToast(err.message || 'Không thể tải danh mục dịch vụ', 'error'))
+      .finally(() => setLoading(false));
+  }, [showToast]);
 
   async function openServiceDetail(svc) {
     try {
@@ -45,6 +54,8 @@ export default function ServicesPage() {
       navigate('/login');
       return;
     }
+    if (submittingPkg) return;
+    setSubmittingPkg(true);
     try {
       const res = await apiFetch('/packages/purchase', {
         method: 'POST',
@@ -55,6 +66,8 @@ export default function ServicesPage() {
       navigate('/portal/customer');
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setSubmittingPkg(false);
     }
   }
 
@@ -72,9 +85,9 @@ export default function ServicesPage() {
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10">
       <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
         <div>
-          <h1 className="text-3xl font-bold text-[#1B4332]">Danh mục Dịch vụ</h1>
+          <h1 className="text-3xl font-bold text-[#1B4332]">Danh mục Dịch vụ & Gói liệu trình</h1>
           <p className="text-sm text-[#4F5952] mt-1">
-            Công khai giá, thời lượng, mức cọc (30% cho dịch vụ từ 500.000đ) và chống chỉ định an toàn.
+            Công khai giá, thời lượng, mức cọc ({policy.deposit_percent}% cho dịch vụ từ {formatVnd(policy.deposit_threshold)}) và chống chỉ định an toàn.
           </p>
         </div>
 
@@ -87,7 +100,6 @@ export default function ServicesPage() {
           >
             Dịch vụ lẻ ({services.length})
           </button>
-          {/*
           <button
             onClick={() => setTab('packages')}
             className={`px-4 py-2 rounded-lg text-sm font-medium transition inline-flex items-center gap-1.5 ${
@@ -95,9 +107,8 @@ export default function ServicesPage() {
             }`}
           >
             <Package className="w-4 h-4" />
-            Gói liệu trình (Phase 2)
+            Gói liệu trình ({packages.length})
           </button>
-          */}
         </div>
       </div>
 
@@ -137,6 +148,9 @@ export default function ServicesPage() {
             </select>
           </div>
 
+          {loading ? (
+            <div className="lotus-card p-10 text-center text-sm text-[#4F5952]">Đang tải danh mục dịch vụ...</div>
+          ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {filtered.map((svc) => (
               <div key={svc.id} className="lotus-card p-5 flex flex-col justify-between">
@@ -170,8 +184,8 @@ export default function ServicesPage() {
                     <div>
                       <div className="text-lg font-bold text-[#1B4332]">{formatVnd(svc.price)}</div>
                       <div className="text-[11px] text-[#4F5952]">
-                        {svc.price >= 500000
-                          ? `Cọc 30%: ${formatVnd(Math.round(svc.price * 0.3))}`
+                        {svc.price >= policy.deposit_threshold
+                          ? `Cọc ${policy.deposit_percent}%: ${formatVnd(Math.round((svc.price * policy.deposit_percent) / 100))}`
                           : 'Thanh toán tại quầy (không cần cọc)'}
                       </div>
                     </div>
@@ -202,6 +216,7 @@ export default function ServicesPage() {
               </div>
             ))}
           </div>
+          )}
         </>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -326,8 +341,12 @@ export default function ServicesPage() {
               </label>
             </div>
 
-            <button onClick={handlePurchasePackage} className="btn-primary w-full py-2.5 rounded-xl text-sm font-semibold mt-5">
-              Xác nhận đăng ký gói
+            <button
+              disabled={submittingPkg}
+              onClick={handlePurchasePackage}
+              className="btn-primary w-full py-2.5 rounded-xl text-sm font-semibold mt-5 disabled:opacity-50"
+            >
+              {submittingPkg ? 'Đang đăng ký gói...' : 'Xác nhận đăng ký gói'}
             </button>
           </div>
         </div>

@@ -4,7 +4,13 @@ import { authenticate, requireRole } from '../middleware/auth.js';
 import { getAllSettings } from '../services/settingsService.js';
 import { logAudit } from '../services/auditService.js';
 import { createNotification } from '../services/notificationService.js';
-import { BLOCKING_STATUSES, timeToMinutes } from '../services/schedulingService.js';
+import { createGiftSessionPackage } from '../services/packageService.js';
+import {
+  BLOCKING_STATUSES,
+  CONTRAINDICATION_LABELS,
+  findMatchedContraindications,
+  timeToMinutes
+} from '../services/schedulingService.js';
 
 const router = Router();
 
@@ -25,6 +31,25 @@ function parseValidDate(dateStr) {
     return null;
   }
   return { clean, dow: dt.getDay() };
+}
+
+// S-05: Chỉ cho phép photoUrl rỗng hoặc URL hợp lệ có giao thức http:// hoặc https:// (chặn javascript: XSS)
+function validateSafePhotoUrl(photoUrl) {
+  const raw = String(photoUrl ?? '').trim();
+  if (!raw) return '';
+  if (raw.length > 1000) {
+    throw httpError(400, 'Đường dẫn ảnh minh họa quá dài (tối đa 1000 ký tự)');
+  }
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw httpError(400, 'Đường dẫn ảnh minh họa chỉ chấp nhận giao thức http:// hoặc https://');
+    }
+    return parsed.toString();
+  } catch (err) {
+    if (err.status) throw err;
+    throw httpError(400, 'Đường dẫn ảnh minh họa không hợp lệ (chỉ chấp nhận URL http:// hoặc https://)');
+  }
 }
 
 router.get('/', authenticate, (req, res) => {
@@ -65,65 +90,89 @@ router.get('/', authenticate, (req, res) => {
   res.json({ complaints: db.prepare(sql).all(...params) });
 });
 
-router.post('/', authenticate, requireRole('CUSTOMER'), (req, res) => {
-  const { appointmentId, description, severity = 'MEDIUM', photoUrl = '' } = req.body || {};
-  if (!appointmentId || !description?.trim()) {
-    return res.status(400).json({ error: 'Vui lòng chọn lịch hẹn gốc và mô tả nội dung khiếu nại' });
-  }
-  if (!['LOW', 'MEDIUM', 'HIGH'].includes(severity)) {
-    return res.status(400).json({ error: 'Mức độ khiếu nại không hợp lệ (LOW, MEDIUM, HIGH)' });
-  }
+router.post('/', authenticate, requireRole('CUSTOMER'), (req, res, next) => {
+  try {
+    const { appointmentId, description, severity = 'MEDIUM', photoUrl = '' } = req.body || {};
+    if (!appointmentId || !description?.trim()) {
+      return res.status(400).json({ error: 'Vui lòng chọn lịch hẹn gốc và mô tả nội dung khiếu nại' });
+    }
+    if (!['LOW', 'MEDIUM', 'HIGH'].includes(severity)) {
+      return res.status(400).json({ error: 'Mức độ khiếu nại không hợp lệ (LOW, MEDIUM, HIGH)' });
+    }
 
-  const appt = db.prepare('SELECT * FROM appointments WHERE id = ?').get(Number(appointmentId));
-  if (!appt) return res.status(404).json({ error: 'Không tìm thấy lịch hẹn gốc' });
+    const safePhotoUrl = validateSafePhotoUrl(photoUrl);
 
-  if (req.user.role === 'CUSTOMER' && appt.customer_id !== req.user.id) {
-    return res.status(403).json({ error: 'Bạn không có quyền gửi khiếu nại cho lịch hẹn này' });
-  }
-  if (!['COMPLETED', 'CUSTOMER_CONFIRMED', 'PAID'].includes(appt.status)) {
-    return res.status(400).json({ error: 'Chỉ gửi khiếu nại cho lịch hẹn đã thực hiện xong' });
-  }
+    const appt = db.prepare('SELECT * FROM appointments WHERE id = ?').get(Number(appointmentId));
+    if (!appt) return res.status(404).json({ error: 'Không tìm thấy lịch hẹn gốc' });
 
-  // BR-09: within 7 days of completed service
-  const settings = getAllSettings();
-  const maxDays = settings.complaint_window_days ?? 7;
-  const refDate = appt.completed_at ? new Date(appt.completed_at.replace(' ', 'T')) : new Date(appt.appointment_date);
-  const diffDays = (Date.now() - refDate.getTime()) / (1000 * 3600 * 24);
-  if (diffDays > maxDays) {
-    return res.status(400).json({
-      error: `Đã quá thời hạn ${maxDays} ngày kể từ ngày làm dịch vụ để gửi phiếu khiếu nại (BR-09)`
+    if (appt.customer_id !== req.user.id) {
+      return res.status(403).json({ error: 'Bạn không có quyền gửi khiếu nại cho lịch hẹn này' });
+    }
+    if (!['COMPLETED', 'CUSTOMER_CONFIRMED', 'PAID'].includes(appt.status)) {
+      return res.status(400).json({ error: 'Chỉ gửi khiếu nại cho lịch hẹn đã thực hiện xong' });
+    }
+
+    // B-02: Chặn tạo phiếu khiếu nại trùng trên cùng 1 lịch hẹn nếu đã có phiếu chưa bị từ chối
+    const existingActiveOrResolved = db
+      .prepare(
+        `SELECT id, ticket_code, status FROM complaints
+         WHERE appointment_id = ? AND status != 'REJECTED'
+         ORDER BY id DESC LIMIT 1`
+      )
+      .get(appt.id);
+    if (existingActiveOrResolved) {
+      return res.status(409).json({
+        error: `Lịch hẹn này đã có phiếu khiếu nại (${existingActiveOrResolved.ticket_code} — ${existingActiveOrResolved.status}), không thể gửi trùng`
+      });
+    }
+
+    // BR-09: within 7 days of completed service
+    const settings = getAllSettings();
+    const maxDays = settings.complaint_window_days ?? 7;
+    const refDate = appt.completed_at ? new Date(appt.completed_at.replace(' ', 'T')) : new Date(appt.appointment_date);
+    const diffDays = (Date.now() - refDate.getTime()) / (1000 * 3600 * 24);
+    if (diffDays > maxDays) {
+      return res.status(400).json({
+        error: `Đã quá thời hạn ${maxDays} ngày kể từ ngày làm dịch vụ để gửi phiếu khiếu nại (BR-09)`
+      });
+    }
+
+    let ticketCode = `KN-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+    while (db.prepare('SELECT 1 FROM complaints WHERE ticket_code = ?').get(ticketCode)) {
+      ticketCode = `KN-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+    }
+
+    const info = db
+      .prepare(
+        `INSERT INTO complaints (
+          ticket_code, appointment_id, customer_id, created_by, description, severity, photo_url,
+          status, original_technician_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'OPEN', ?)`
+      )
+      .run(ticketCode, appt.id, appt.customer_id, req.user.id, description.trim(), severity, safePhotoUrl, appt.technician_id);
+
+    logAudit({
+      actor: req.user,
+      action: 'CREATE_COMPLAINT',
+      entityType: 'COMPLAINT',
+      entityId: ticketCode,
+      detail: { bookingCode: appt.booking_code, severity }
     });
+
+    createNotification({
+      channel: 'INTERNAL',
+      recipientRole: 'ADMIN',
+      title: `Phiếu khiếu nại mới (${ticketCode})`,
+      message: `Lịch ${appt.booking_code} vừa phát sinh khiếu nại mức ${severity}. Cần chỉ định KTV kiểm tra trong 24h.`,
+      bookingCode: appt.booking_code,
+      pushTelegram: true
+    });
+
+    const complaint = db.prepare('SELECT * FROM complaints WHERE id = ?').get(info.lastInsertRowid);
+    res.status(201).json({ complaint });
+  } catch (err) {
+    next(err);
   }
-
-  const ticketCode = `KN-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
-  const info = db
-    .prepare(
-      `INSERT INTO complaints (
-        ticket_code, appointment_id, customer_id, created_by, description, severity, photo_url,
-        status, original_technician_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'OPEN', ?)`
-    )
-    .run(ticketCode, appt.id, appt.customer_id, req.user.id, description.trim(), severity, photoUrl, appt.technician_id);
-
-  logAudit({
-    actor: req.user,
-    action: 'CREATE_COMPLAINT',
-    entityType: 'COMPLAINT',
-    entityId: ticketCode,
-    detail: { bookingCode: appt.booking_code, severity }
-  });
-
-  createNotification({
-    channel: 'INTERNAL',
-    recipientRole: 'ADMIN',
-    title: `Phiếu khiếu nại mới (${ticketCode})`,
-    message: `Lịch ${appt.booking_code} vừa phát sinh khiếu nại mức ${severity}. Cần chỉ định KTV kiểm tra trong 24h.`,
-    bookingCode: appt.booking_code,
-    pushTelegram: true
-  });
-
-  const complaint = db.prepare('SELECT * FROM complaints WHERE id = ?').get(info.lastInsertRowid);
-  res.status(201).json({ complaint });
 });
 
 router.patch('/:id/assign-inspector', authenticate, requireRole('ADMIN', 'RECEPTIONIST'), (req, res) => {
@@ -197,25 +246,28 @@ router.patch('/:id/inspect', authenticate, requireRole('TECHNICIAN', 'ADMIN'), (
   if (req.user.role === 'TECHNICIAN' && complaint.inspector_technician_id !== req.user.id) {
     return res.status(403).json({ error: 'Bạn không phải KTV được chỉ định kiểm tra phiếu này' });
   }
+  if (!String(inspectionNotes || '').trim()) {
+    return res.status(400).json({ error: 'Vui lòng nhập kết quả kiểm tra' });
+  }
 
   db.prepare(`
     UPDATE complaints
     SET inspection_notes = ?, updated_at = datetime('now','localtime')
     WHERE id = ?
-  `).run(inspectionNotes || '', id);
+  `).run(String(inspectionNotes).trim(), id);
 
   logAudit({
     actor: req.user,
     action: 'SUBMIT_COMPLAINT_INSPECTION',
     entityType: 'COMPLAINT',
     entityId: complaint.ticket_code,
-    detail: { inspectionNotes }
+    detail: { hasNotes: true }
   });
 
   res.json({ complaint: db.prepare('SELECT * FROM complaints WHERE id = ?').get(id) });
 });
 
-router.patch('/:id/approve', authenticate, requireRole('ADMIN'), (req, res) => {
+router.patch('/:id/approve', authenticate, requireRole('ADMIN'), (req, res, next) => {
   const id = Number(req.params.id);
   const {
     resolutionType,
@@ -228,6 +280,9 @@ router.patch('/:id/approve', authenticate, requireRole('ADMIN'), (req, res) => {
 
   if (!['REDO_FREE', 'GIFT_SESSION', 'PARTIAL_REFUND', 'REJECT'].includes(resolutionType)) {
     return res.status(400).json({ error: 'Phương án xử lý không hợp lệ' });
+  }
+  if (resolutionType === 'REJECT' && !String(resolutionNote || '').trim()) {
+    return res.status(400).json({ error: 'Khi từ chối khiếu nại, quản lý bắt buộc nhập lý do' });
   }
 
   try {
@@ -266,14 +321,45 @@ router.patch('/:id/approve', authenticate, requireRole('ADMIN'), (req, res) => {
           throw httpError(400, 'Phương án hoàn tiền một phần (PARTIAL_REFUND) yêu cầu nhập số tiền hoàn lớn hơn 0');
         }
 
-        const baseAmount = Math.max(origAppt.total_amount || 0, origAppt.deposit_paid || 0, service.price || 0);
-        const maxRefundable = Math.max(0, baseAmount - (origAppt.refund_amount || 0));
+        // B-02: Trần hoàn tiền chỉ dựa trên tổng tiền THỰC THU đã CONFIRMED trừ tổng tiền đã REFUND của chính lịch hẹn gốc
+        const payStats = db
+          .prepare(
+            `SELECT
+               COALESCE(SUM(CASE WHEN type != 'REFUND' THEN amount ELSE 0 END), 0) AS total_paid,
+               COALESCE(SUM(CASE WHEN type = 'REFUND' THEN amount ELSE 0 END), 0) AS total_refunded
+             FROM payments
+             WHERE appointment_id = ? AND status = 'CONFIRMED'`
+          )
+          .get(origAppt.id);
+
+        const maxRefundable = Math.max(0, payStats.total_paid - payStats.total_refunded);
+        if (maxRefundable <= 0) {
+          throw httpError(
+            400,
+            'Lịch hẹn gốc chưa phát sinh khoản thu thực tế nào (0đ / gói / bảo hành) nên không thể hoàn tiền'
+          );
+        }
         if (refundAmt > maxRefundable) {
           throw httpError(
             400,
-            `Số tiền hoàn (${refundAmt.toLocaleString('vi-VN')}đ) vượt quá mức tối đa có thể hoàn (${maxRefundable.toLocaleString('vi-VN')}đ)`
+            `Số tiền hoàn (${refundAmt.toLocaleString('vi-VN')}đ) vượt quá số tiền thực thu còn có thể hoàn (${maxRefundable.toLocaleString('vi-VN')}đ)`
           );
         }
+
+        // B-07: Nếu lịch gốc thanh toán bằng mô phỏng BANK_AUTO_PHASE2 thì khoản hoàn cũng gắn BANK_AUTO_PHASE2 để không lệch âm doanh thu thật
+        const demoDeposit = db
+          .prepare(
+            `SELECT 1 FROM payments
+             WHERE appointment_id = ?
+               AND type != 'REFUND'
+               AND status = 'CONFIRMED'
+               AND method = 'BANK_AUTO_PHASE2'
+             LIMIT 1`
+          )
+          .get(origAppt.id);
+        const effectiveMethod = demoDeposit
+          ? 'BANK_AUTO_PHASE2'
+          : String(refundMethod || 'VIETQR').trim() || 'VIETQR';
 
         const refCode = `REFUND-${complaint.ticket_code}`;
         const payInfo = db
@@ -287,7 +373,7 @@ router.patch('/:id/approve', authenticate, requireRole('ADMIN'), (req, res) => {
             origAppt.id,
             origAppt.customer_package_id || null,
             refundAmt,
-            String(refundMethod || 'VIETQR').trim() || 'VIETQR',
+            effectiveMethod,
             refCode,
             req.user.id,
             `Hoàn tiền một phần theo khiếu nại ${complaint.ticket_code}${resolutionNote ? `: ${resolutionNote}` : ''}`
@@ -303,51 +389,14 @@ router.patch('/:id/approve', authenticate, requireRole('ADMIN'), (req, res) => {
         recordedExtraCost = refundAmt;
         refundPayment = db.prepare('SELECT * FROM payments WHERE id = ?').get(payInfo.lastInsertRowid);
       } else if (resolutionType === 'GIFT_SESSION') {
-        const sessionsCount = Number(giftSessions);
-        if (!Number.isInteger(sessionsCount) || sessionsCount < 1 || sessionsCount > 10) {
-          throw httpError(400, 'Số buổi tặng (giftSessions) phải là số nguyên từ 1 đến 10');
-        }
-
-        const templateCode = `GIFT-SVC-${service.id}`;
-        let giftTemplate = db.prepare('SELECT * FROM packages WHERE code = ?').get(templateCode);
-        if (!giftTemplate) {
-          const tplInfo = db
-            .prepare(
-              `INSERT INTO packages (
-                code, name, description, service_id, total_sessions,
-                original_price, package_price, validity_months, allow_installments, is_active
-              ) VALUES (?, ?, ?, ?, 1, ?, 0, 6, 0, 0)`
-            )
-            .run(
-              templateCode,
-              `Buổi tặng bảo hành - ${service.name}`,
-              'Gói buổi tặng tự động sinh ra khi duyệt phương án GIFT_SESSION cho khiếu nại',
-              service.id,
-              service.price
-            );
-          giftTemplate = db.prepare('SELECT * FROM packages WHERE id = ?').get(tplInfo.lastInsertRowid);
-        }
-
-        const giftCode = `GIFT-${complaint.ticket_code}`;
-        const cpInfo = db
-          .prepare(
-            `INSERT INTO customer_packages (
-              package_code, customer_id, package_id, payment_plan,
-              total_sessions, remaining_sessions, total_price, paid_amount,
-              expires_at, status
-            ) VALUES (?, ?, ?, 'ONE_TIME', ?, ?, 0, 0, date('now','localtime','+6 months'), 'ACTIVE')`
-          )
-          .run(giftCode, complaint.customer_id, giftTemplate.id, sessionsCount, sessionsCount);
-
-        // Gói tặng phải có bản ghi đợt thanh toán 0đ để đồng nhất cấu trúc với gói liệu trình thông thường.
-        db.prepare(`
-          INSERT INTO package_installments (
-            customer_package_id, installment_no, percent, amount, due_before_session,
-            status, confirmed_by, paid_at
-          ) VALUES (?, 1, 100, 0, 1, 'PAID', ?, datetime('now','localtime'))
-        `).run(cpInfo.lastInsertRowid, req.user.id);
-
-        giftPackage = db.prepare('SELECT * FROM customer_packages WHERE id = ?').get(cpInfo.lastInsertRowid);
+        // C-01: Gọi hàm dùng chung createGiftSessionPackage trong packageService.js (khử trùng lặp SQL)
+        giftPackage = createGiftSessionPackage({
+          customerId: complaint.customer_id,
+          serviceId: service.id,
+          complaintTicketCode: complaint.ticket_code,
+          giftSessions,
+          actor: req.user
+        });
       }
 
       db.prepare(`
@@ -356,7 +405,7 @@ router.patch('/:id/approve', authenticate, requireRole('ADMIN'), (req, res) => {
             approved_by = ?, first_responded_at = COALESCE(first_responded_at, datetime('now','localtime')),
             updated_at = datetime('now','localtime')
         WHERE id = ?
-      `).run(nextStatus, resolutionType, resolutionNote, recordedExtraCost, req.user.id, id);
+      `).run(nextStatus, resolutionType, String(resolutionNote || '').trim(), recordedExtraCost, req.user.id, id);
 
       logAudit({
         actor: req.user,
@@ -380,13 +429,13 @@ router.patch('/:id/approve', authenticate, requireRole('ADMIN'), (req, res) => {
           message: `Sen Việt Spa đã tạo giao dịch hoàn tiền ${refundPayment.amount.toLocaleString('vi-VN')}đ (mã ${refundPayment.reference_code}).`,
           bookingCode: origAppt.booking_code
         });
-      } else if (resolutionType === 'GIFT_SESSION' && giftPackage) {
+      } else if (resolutionType === 'REJECT') {
         createNotification({
           channel: 'INTERNAL',
           recipientRole: 'CUSTOMER',
           recipientUserId: complaint.customer_id,
-          title: `Đã tặng ${giftPackage.total_sessions} buổi dịch vụ cho khiếu nại ${complaint.ticket_code}`,
-          message: `Quý khách được cấp gói buổi tặng mã ${giftPackage.package_code} cho dịch vụ ${service.name} (hạn dùng đến ${giftPackage.expires_at}).`,
+          title: `Kết quả phản hồi phiếu khiếu nại ${complaint.ticket_code}`,
+          message: `Phiếu ${complaint.ticket_code} đã được phản hồi: ${String(resolutionNote || '').trim()}`,
           bookingCode: origAppt.booking_code
         });
       }
@@ -400,12 +449,11 @@ router.patch('/:id/approve', authenticate, requireRole('ADMIN'), (req, res) => {
 
     res.json(result);
   } catch (err) {
-    if (err.status) return res.status(err.status).json({ error: err.message });
-    throw err;
+    next(err);
   }
 });
 
-router.post('/:id/warranty-booking', authenticate, requireRole('ADMIN', 'RECEPTIONIST'), (req, res) => {
+router.post('/:id/warranty-booking', authenticate, requireRole('ADMIN', 'RECEPTIONIST'), (req, res, next) => {
   const id = Number(req.params.id);
   const { date, startMinute, technicianId } = req.body || {};
 
@@ -436,6 +484,30 @@ router.post('/:id/warranty-booking', authenticate, requireRole('ADMIN', 'RECEPTI
   if (!origAppt) return res.status(404).json({ error: 'Không tìm thấy lịch hẹn gốc' });
   const service = db.prepare('SELECT * FROM services WHERE id = ?').get(origAppt.service_id);
   if (!service) return res.status(404).json({ error: 'Không tìm thấy dịch vụ của lịch hẹn gốc' });
+
+  // B-06: Kiểm tra lại chống chỉ định (BR-06) trên cả bản khai cũ lẫn hồ sơ sức khỏe hiện tại của khách
+  let origHealth = {};
+  try {
+    origHealth = JSON.parse(origAppt.health_declaration_json || '{}');
+  } catch {
+    origHealth = {};
+  }
+  const latestProfile = db
+    .prepare('SELECT skin_type, is_pregnant, medications, allergies FROM customer_profiles WHERE user_id = ?')
+    .get(complaint.customer_id);
+  const mergedHealth = {
+    ...origHealth,
+    skinType: latestProfile?.skin_type || origHealth.skinType || 'normal',
+    isPregnant: Boolean(origHealth.isPregnant) || Boolean(latestProfile?.is_pregnant),
+    medications: [origHealth.medications, latestProfile?.medications].filter(Boolean).join('; ')
+  };
+  const matchedContra = findMatchedContraindications(service.contraindications, mergedHealth);
+  if (matchedContra.length > 0) {
+    const labels = matchedContra.map((c) => CONTRAINDICATION_LABELS[c] || c).join(', ');
+    return res.status(400).json({
+      error: `Khách hàng hiện có tình trạng chống chỉ định với dịch vụ bảo hành này (${labels} — BR-06). Vui lòng xử lý hoàn tiền thay vì làm lại.`
+    });
+  }
 
   const settings = getAllSettings();
   const cleanup = settings.cleanup_minutes ?? 15;
@@ -522,7 +594,11 @@ router.post('/:id/warranty-booking', authenticate, requireRole('ADMIN', 'RECEPTI
         throw httpError(409, 'Không còn phòng phù hợp trống trong khung giờ này');
       }
 
-      const bookingCode = `BH-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+      let bookingCode = `BH-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+      while (db.prepare('SELECT 1 FROM appointments WHERE booking_code = ?').get(bookingCode)) {
+        bookingCode = `BH-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+      }
+
       const info = db
         .prepare(
           `INSERT INTO appointments (
@@ -543,7 +619,7 @@ router.post('/:id/warranty-booking', authenticate, requireRole('ADMIN', 'RECEPTI
           end,
           blockedEnd,
           complaint.id,
-          origAppt.health_declaration_json
+          JSON.stringify(mergedHealth)
         );
 
       db.prepare(`
@@ -567,8 +643,7 @@ router.post('/:id/warranty-booking', authenticate, requireRole('ADMIN', 'RECEPTI
     const { health_declaration_json, ...safeWarrantyAppt } = warrantyAppt;
     res.status(201).json({ warrantyAppointment: safeWarrantyAppt });
   } catch (err) {
-    if (err.status) return res.status(err.status).json({ error: err.message });
-    throw err;
+    next(err);
   }
 });
 

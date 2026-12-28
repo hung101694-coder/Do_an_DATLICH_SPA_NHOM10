@@ -273,7 +273,7 @@ function bookingError(status, message) {
  * FR-04 & NFR-06: Atomic appointment hold inside BEGIN IMMEDIATE transaction.
  * Guarantees 0 double-bookings even under 100 simultaneous requests.
  */
-const CONTRAINDICATION_LABELS = {
+export const CONTRAINDICATION_LABELS = {
   pregnant: 'Đang mang thai',
   retinol: 'Đang dùng Retinol / Isotretinoin',
   open_wound: 'Có vết thương hở / viêm nhiễm da',

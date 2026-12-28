@@ -7,10 +7,7 @@ import { addMonthsDateStr, syncPackageStatuses } from '../services/packageServic
 
 const router = Router();
 
-function hydrateEnrollment(row) {
-  const installments = db
-    .prepare('SELECT * FROM package_installments WHERE customer_package_id = ? ORDER BY installment_no ASC')
-    .all(row.id);
+function formatEnrollment(row, installments) {
   const nextSessionNo = row.total_sessions - row.remaining_sessions + 1;
   const blockedByInstallment = installments.find(
     (i) => i.due_before_session <= nextSessionNo && i.status === 'PENDING'
@@ -24,6 +21,31 @@ function hydrateEnrollment(row) {
       ? `Cần thanh toán đợt ${blockedByInstallment.installment_no} (${blockedByInstallment.amount.toLocaleString('vi-VN')}đ) trước buổi thứ ${nextSessionNo}`
       : null
   };
+}
+
+// P-02: Khử N+1 query bằng 1 câu SELECT ... WHERE customer_package_id IN (...)
+function hydrateEnrollments(rows) {
+  if (!rows.length) return [];
+  const ids = rows.map((r) => r.id);
+  const placeholders = ids.map(() => '?').join(',');
+  const allInst = db
+    .prepare(
+      `SELECT * FROM package_installments
+       WHERE customer_package_id IN (${placeholders})
+       ORDER BY customer_package_id ASC, installment_no ASC`
+    )
+    .all(...ids);
+
+  const byCp = new Map();
+  for (const inst of allInst) {
+    if (!byCp.has(inst.customer_package_id)) byCp.set(inst.customer_package_id, []);
+    byCp.get(inst.customer_package_id).push(inst);
+  }
+  return rows.map((row) => formatEnrollment(row, byCp.get(row.id) || []));
+}
+
+function hydrateEnrollment(row) {
+  return hydrateEnrollments([row])[0];
 }
 
 router.get('/', optionalAuth, (req, res) => {
@@ -41,18 +63,46 @@ router.get('/', optionalAuth, (req, res) => {
 });
 
 router.post('/', authenticate, requireRole('ADMIN'), (req, res) => {
-  const { code, name, description = '', service_id, total_sessions, package_price, validity_months = 6, allow_installments = true } = req.body || {};
+  const {
+    code,
+    name,
+    description = '',
+    service_id,
+    total_sessions,
+    package_price,
+    validity_months = 6,
+    allow_installments = true
+  } = req.body || {};
   const svc = db.prepare('SELECT * FROM services WHERE id = ?').get(Number(service_id));
-  if (!svc || !code?.trim() || !name?.trim() || !total_sessions || !package_price) {
+  if (!svc || !code?.trim() || !name?.trim() || total_sessions === undefined || package_price === undefined) {
     return res.status(400).json({ error: 'Vui lòng nhập đầy đủ thông tin gói liệu trình' });
   }
-  const originalPrice = svc.price * Number(total_sessions);
+
+  const sessions = Number(total_sessions);
+  const pkgPrice = Number(package_price);
+  const months = Number(validity_months);
+  if (!Number.isInteger(sessions) || sessions < 1 || sessions > 100) {
+    return res.status(400).json({ error: 'Số buổi gói phải là số nguyên từ 1 đến 100' });
+  }
+  if (!Number.isFinite(pkgPrice) || pkgPrice < 0 || !Number.isInteger(pkgPrice)) {
+    return res.status(400).json({ error: 'Giá gói phải là số nguyên không âm' });
+  }
+  if (!Number.isInteger(months) || months < 1 || months > 60) {
+    return res.status(400).json({ error: 'Thời hạn gói phải là số nguyên từ 1 đến 60 tháng' });
+  }
+
+  const cleanCode = code.trim().toUpperCase();
+  if (db.prepare('SELECT 1 FROM packages WHERE code = ?').get(cleanCode)) {
+    return res.status(409).json({ error: `Mã gói "${cleanCode}" đã tồn tại` });
+  }
+
+  const originalPrice = svc.price * sessions;
   const info = db
     .prepare(
       `INSERT INTO packages (code, name, description, service_id, total_sessions, original_price, package_price, validity_months, allow_installments, is_active)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
     )
-    .run(code.trim().toUpperCase(), name.trim(), description, svc.id, Number(total_sessions), originalPrice, Number(package_price), Number(validity_months), allow_installments ? 1 : 0);
+    .run(cleanCode, name.trim(), String(description || ''), svc.id, sessions, originalPrice, pkgPrice, months, allow_installments ? 1 : 0);
 
   const pkg = db.prepare('SELECT * FROM packages WHERE id = ?').get(info.lastInsertRowid);
   logAudit({ actor: req.user, action: 'CREATE_PACKAGE', entityType: 'PACKAGE', entityId: pkg.code, detail: { name: pkg.name } });
@@ -64,14 +114,32 @@ router.put('/:id', authenticate, requireRole('ADMIN'), (req, res) => {
   const existing = db.prepare('SELECT * FROM packages WHERE id = ?').get(id);
   if (!existing) return res.status(404).json({ error: 'Không tìm thấy gói liệu trình' });
   const b = req.body || {};
+
+  const nextName = b.name !== undefined ? String(b.name).trim() : existing.name;
+  if (!nextName) return res.status(400).json({ error: 'Tên gói không được để trống' });
+
+  const nextSessions = b.total_sessions !== undefined ? Number(b.total_sessions) : existing.total_sessions;
+  const nextPrice = b.package_price !== undefined ? Number(b.package_price) : existing.package_price;
+  const nextMonths = b.validity_months !== undefined ? Number(b.validity_months) : existing.validity_months;
+
+  if (!Number.isInteger(nextSessions) || nextSessions < 1 || nextSessions > 100) {
+    return res.status(400).json({ error: 'Số buổi gói phải là số nguyên từ 1 đến 100' });
+  }
+  if (!Number.isFinite(nextPrice) || nextPrice < 0 || !Number.isInteger(nextPrice)) {
+    return res.status(400).json({ error: 'Giá gói phải là số nguyên không âm' });
+  }
+  if (!Number.isInteger(nextMonths) || nextMonths < 1 || nextMonths > 60) {
+    return res.status(400).json({ error: 'Thời hạn gói phải là số nguyên từ 1 đến 60 tháng' });
+  }
+
   db.prepare(
     `UPDATE packages SET name = ?, description = ?, total_sessions = ?, package_price = ?, validity_months = ?, allow_installments = ?, is_active = ? WHERE id = ?`
   ).run(
-    b.name ?? existing.name,
-    b.description ?? existing.description,
-    b.total_sessions !== undefined ? Number(b.total_sessions) : existing.total_sessions,
-    b.package_price !== undefined ? Number(b.package_price) : existing.package_price,
-    b.validity_months !== undefined ? Number(b.validity_months) : existing.validity_months,
+    nextName,
+    b.description !== undefined ? String(b.description) : existing.description,
+    nextSessions,
+    nextPrice,
+    nextMonths,
     b.allow_installments !== undefined ? (b.allow_installments ? 1 : 0) : existing.allow_installments,
     b.is_active !== undefined ? (b.is_active ? 1 : 0) : existing.is_active,
     id
@@ -91,7 +159,7 @@ router.get('/my', authenticate, (req, res) => {
        ORDER BY cp.id DESC`
     )
     .all(req.user.id);
-  res.json({ enrollments: rows.map(hydrateEnrollment) });
+  res.json({ enrollments: hydrateEnrollments(rows) });
 });
 
 router.get('/enrollments', authenticate, requireRole('RECEPTIONIST', 'ADMIN'), (_req, res) => {
@@ -107,7 +175,7 @@ router.get('/enrollments', authenticate, requireRole('RECEPTIONIST', 'ADMIN'), (
        ORDER BY cp.id DESC`
     )
     .all();
-  res.json({ enrollments: rows.map(hydrateEnrollment) });
+  res.json({ enrollments: hydrateEnrollments(rows) });
 });
 
 router.post('/purchase', authenticate, requireRole('CUSTOMER', 'RECEPTIONIST', 'ADMIN'), (req, res) => {
@@ -120,6 +188,14 @@ router.post('/purchase', authenticate, requireRole('CUSTOMER', 'RECEPTIONIST', '
 
   const targetCustomerId =
     req.user.role === 'CUSTOMER' ? req.user.id : Number(customerId || req.user.id);
+
+  // B-08: Kiểm tra khách hàng tồn tại và đang hoạt động trước khi INSERT (tránh lỗi FOREIGN KEY 500)
+  const targetCustomer = db
+    .prepare(`SELECT id FROM users WHERE id = ? AND role = 'CUSTOMER' AND is_active = 1`)
+    .get(targetCustomerId);
+  if (!targetCustomer) {
+    return res.status(400).json({ error: 'Khách hàng không tồn tại hoặc không hợp lệ để đăng ký gói' });
+  }
 
   if (paymentPlan === 'INSTALLMENT_3' && !pkg.allow_installments) {
     return res.status(400).json({ error: 'Gói này chỉ hỗ trợ thanh toán một lần' });
@@ -144,7 +220,6 @@ router.post('/purchase', authenticate, requireRole('CUSTOMER', 'RECEPTIONIST', '
     `);
 
     if (paymentPlan === 'INSTALLMENT_3') {
-      // Bảng 1.4: 40% khi mua, 30% trước buổi thứ 4, 30% trước buổi thứ 7
       const a1 = Math.round(pkg.package_price * 0.4);
       const a2 = Math.round(pkg.package_price * 0.3);
       const a3 = pkg.package_price - a1 - a2;
@@ -194,9 +269,25 @@ router.post('/installments/:installmentId/confirm', authenticate, requireRole('R
   const inst = db.prepare('SELECT * FROM package_installments WHERE id = ?').get(instId);
   if (!inst) return res.status(404).json({ error: 'Không tìm thấy đợt thanh toán' });
   if (inst.status === 'PAID') return res.status(400).json({ error: 'Đợt thanh toán này đã được xác nhận' });
+  if (inst.status === 'CANCELLED') return res.status(400).json({ error: 'Đợt thanh toán này đã bị hủy do dừng gói' });
+
   const cpCheck = db.prepare('SELECT status FROM customer_packages WHERE id = ?').get(inst.customer_package_id);
   if (!cpCheck || cpCheck.status !== 'ACTIVE') {
     return res.status(400).json({ error: 'Không thể thu đợt thanh toán cho gói không còn hoạt động' });
+  }
+
+  // B-08: Bắt buộc thu tuần tự từng đợt (không cho thu đợt 2/3 khi đợt trước còn PENDING)
+  const earlierUnpaid = db
+    .prepare(
+      `SELECT installment_no FROM package_installments
+       WHERE customer_package_id = ? AND installment_no < ? AND status = 'PENDING'
+       ORDER BY installment_no ASC LIMIT 1`
+    )
+    .get(inst.customer_package_id, inst.installment_no);
+  if (earlierUnpaid) {
+    return res.status(400).json({
+      error: `Vui lòng xác nhận thu Đợt ${earlierUnpaid.installment_no} trước khi thu Đợt ${inst.installment_no}`
+    });
   }
 
   const enrollment = withTransaction(() => {
@@ -262,6 +353,13 @@ router.post('/enrollments/:id/terminate', authenticate, requireRole('RECEPTIONIS
   if (!cp) return res.status(404).json({ error: 'Không tìm thấy gói đã mua' });
   if (cp.status !== 'ACTIVE') return res.status(400).json({ error: `Gói không ở trạng thái đang hoạt động (hiện tại: ${cp.status})` });
 
+  // B-03: Không cho tất toán thu bù/hoàn tiền trên gói buổi tặng bảo hành 0đ (GIFT-...)
+  if (cp.total_price <= 0 || String(cp.package_code || '').startsWith('GIFT-')) {
+    return res.status(400).json({
+      error: 'Gói buổi tặng bảo hành (0đ) không áp dụng dừng gói tất toán hoàn/thu bù tiền'
+    });
+  }
+
   const inProgressAppt = db
     .prepare(
       `SELECT booking_code FROM appointments
@@ -276,7 +374,6 @@ router.post('/enrollments/:id/terminate', authenticate, requireRole('RECEPTIONIS
   }
 
   const settlement = withTransaction(() => {
-    // 1. Hủy toàn bộ lịch hẹn sắp tới chưa thực hiện thuộc gói này
     const upcomingAppts = db
       .prepare(
         `SELECT id, booking_code FROM appointments
@@ -297,18 +394,22 @@ router.post('/enrollments/:id/terminate', authenticate, requireRole('RECEPTIONIS
       cancelStmt.run(`Tự động hủy do chấm dứt gói liệu trình ${cp.package_code}`, req.user.id, appt.id);
     }
 
+    // B-03: Hủy toàn bộ các đợt trả góp còn PENDING khi dừng gói
+    db.prepare(`
+      UPDATE package_installments
+      SET status = 'CANCELLED'
+      WHERE customer_package_id = ? AND status = 'PENDING'
+    `).run(cp.id);
+
     const cancelledCount = upcomingAppts.length;
     const restoredRemaining = Math.min(cp.total_sessions, cp.remaining_sessions + cancelledCount);
 
-    // 2. Chỉ tính số buổi thực sự đã sử dụng (loại trừ các buổi đã đặt nhưng chưa thực hiện)
     const usedSessions = Math.max(0, cp.total_sessions - restoredRemaining);
     const usedRetailValue = usedSessions * cp.single_price;
-    // Bảng 1.4: Tính các buổi đã dùng theo giá lẻ, hoàn hoặc thu bù phần chênh lệch so với số tiền đã đóng
-    const balance = cp.paid_amount - usedRetailValue; // > 0: hoàn khách; < 0: khách đóng bù
+    const balance = cp.paid_amount - usedRetailValue;
     const refundToCustomer = balance > 0 ? balance : 0;
     const extraDueFromCustomer = balance < 0 ? Math.abs(balance) : 0;
 
-    // 3. Ghi nhận giao dịch hoàn tiền hoặc thu bù vào bảng payments
     const method = req.body?.method || (refundToCustomer > 0 ? 'BANK_TRANSFER' : 'CASH');
     if (refundToCustomer > 0) {
       db.prepare(`

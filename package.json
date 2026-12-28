@@ -10,6 +10,8 @@
     "build": "npm --prefix frontend run build",
     "seed": "node backend/src/db/seed.js",
     "seed:reset": "node backend/src/db/seed.js --reset",
+    "db:backup": "node backend/scripts/backup_db.js",
+    "test": "node backend/scripts/run_all_tests.js",
     "test:poc": "node backend/scripts/poc_test.js"
   }
 }

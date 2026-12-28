@@ -126,15 +126,11 @@ export default function BookingPage() {
         setConsentGiven(Boolean(d.profile.consent_given));
       })
       .catch(() => {});
+    // B-04: Hiển thị đầy đủ cả gói liệu trình khách đã mua (GOI-...) lẫn gói buổi tặng bảo hành (GIFT-...)
     apiFetch('/packages/my')
       .then((d) =>
         setMyPackages(
-          (d.enrollments || []).filter(
-            (e) =>
-              e.status === 'ACTIVE' &&
-              e.remaining_sessions > 0 &&
-              String(e.package_code || '').startsWith('GIFT-')
-          )
+          (d.enrollments || []).filter((e) => e.status === 'ACTIVE' && e.remaining_sessions > 0)
         )
       )
       .catch(() => {});

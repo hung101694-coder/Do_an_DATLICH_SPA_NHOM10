@@ -17,12 +17,19 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
           cache: 'npm'
-          cache-dependency-path: frontend/package-lock.json
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+
+      - name: Install backend dependencies & run test suite
+        run: |
+          npm --prefix backend ci
+          npm test
 
       - name: Install frontend dependencies & build
         run: |
@@ -30,12 +37,18 @@ jobs:
           npm --prefix frontend run build
 
       - name: Pack deployment archive
-        run: tar -czf senviet_deploy.tar.gz backend/src backend/scripts frontend/dist
+        run: |
+          tar -czf senviet_deploy.tar.gz \
+            backend/package.json \
+            backend/package-lock.json \
+            backend/src \
+            backend/scripts \
+            frontend/dist
 
       - name: Install sshpass
         run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
 
-      - name: Upload & restart server on VPS
+      - name: Upload, backup DB & restart server on VPS
         env:
           SSHPASS: ${{ secrets.VPS_PASSWORD }}
           VPS_HOST: ${{ secrets.VPS_HOST }}
@@ -47,26 +60,68 @@ jobs:
 
           sshpass -e ssh -p "$VPS_PORT" -o StrictHostKeyChecking=no "$VPS_USER@$VPS_HOST" << 'EOF'
             set -e
+            export PATH="/home/doantichhop/senviet-spa/node/bin:$PATH"
             cd /home/doantichhop/senviet-spa
+
+            # D-02: Sao lưu trực tuyến SQLite an toàn (VACUUM INTO) trước khi cập nhật
+            if [ -f backend/data/senviet.db ] && [ -f backend/scripts/backup_db.js ]; then
+              node backend/scripts/backup_db.js || true
+            fi
+
+            OLD_LOCK_HASH=""
+            if [ -f backend/package-lock.json ]; then
+              OLD_LOCK_HASH=$(sha256sum backend/package-lock.json | awk '{print $1}')
+            fi
+
             rm -rf frontend/dist
             tar -xzf /tmp/senviet_deploy.tar.gz -C /home/doantichhop/senviet-spa
             rm -f /tmp/senviet_deploy.tar.gz
 
+            NEW_LOCK_HASH=$(sha256sum backend/package-lock.json | awk '{print $1}')
+            if [ "$OLD_LOCK_HASH" != "$NEW_LOCK_HASH" ] || [ ! -d backend/node_modules ]; then
+              npm --prefix backend ci --omit=dev
+            fi
+
+            # D-01: Gửi SIGTERM để đóng kết nối & checkpoint WAL mượt trước khi fallback kill -9
             for p in $(ps aux | grep 'senviet-spa/backend/src/server.js' | grep -v grep | awk '{print $2}'); do
-              kill -9 "$p" || true
+              kill -TERM "$p" 2>/dev/null || true
             done
-            sleep 1
+            for i in 1 2 3 4 5; do
+              if ! ps aux | grep 'senviet-spa/backend/src/server.js' | grep -v grep >/dev/null; then
+                break
+              fi
+              sleep 1
+            done
+            for p in $(ps aux | grep 'senviet-spa/backend/src/server.js' | grep -v grep | awk '{print $2}'); do
+              kill -9 "$p" 2>/dev/null || true
+            done
 
             cd /home/doantichhop/senviet-spa/backend
-            set -a
-            [ -f .env ] && . ./.env
-            set +a
-            export JWT_SECRET="${JWT_SECRET:-senviet-spa-production-jwt-secret-key-2026-nhom10-secure}"
-            export DEMO_MODE="${DEMO_MODE:-true}"
+            if [ ! -f .env ]; then
+              touch .env
+              chmod 600 .env
+            fi
+            # S-01: Không bao giờ gán khóa JWT_SECRET công khai trong mã nguồn; tự sinh khóa ngẫu nhiên riêng trên VPS nếu chưa có
+            if ! grep -q '^JWT_SECRET=.\{32,\}' .env; then
+              RAND_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('hex'))")
+              echo "JWT_SECRET=$RAND_SECRET" >> .env
+            fi
 
-            nohup /home/doantichhop/senviet-spa/node/bin/node --max-old-space-size=96 \
+            set -a
+            . ./.env
+            set +a
+            export DEMO_MODE="${DEMO_MODE:-false}"
+
+            # D-02: Xoay vòng log nếu server.log vượt quá 5MB, không xóa trắng log cũ mỗi lần deploy
+            LOG_FILE="/home/doantichhop/senviet-spa/server.log"
+            if [ -f "$LOG_FILE" ] && [ "$(wc -c < "$LOG_FILE")" -gt 5242880 ]; then
+              mv -f "$LOG_FILE" "${LOG_FILE}.1"
+            fi
+
+            # P-01: Nâng V8 heap lên 256MB tránh crash OOM trên Node 24
+            nohup /home/doantichhop/senviet-spa/node/bin/node --max-old-space-size=256 \
               /home/doantichhop/senviet-spa/backend/src/server.js \
-              > /home/doantichhop/senviet-spa/server.log 2>&1 < /dev/null &
+              >> "$LOG_FILE" 2>&1 < /dev/null &
 
             sleep 4
             ps aux | grep 'senviet-spa/backend/src/server.js' | grep -v grep

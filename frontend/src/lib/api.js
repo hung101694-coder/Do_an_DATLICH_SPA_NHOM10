@@ -39,13 +39,13 @@ function getCacheTtlMs(path) {
     return 5 * 60 * 1000;
   }
 
-  // Lịch hẹn (có polling 15s ở cổng Lễ tân & Khách) -> cache ngắn 10 giây
+  // Lịch hẹn (có polling 15s ở cổng Lễ tân, KTV & Khách) -> cache ngắn 8 giây
   if (cleanPath.startsWith('/appointments')) {
-    return 10 * 1000;
+    return 8 * 1000;
   }
 
-  // Các GET khác (đánh giá, gói của tôi, khiếu nại, hồ sơ cá nhân, dashboard) -> cache 30 giây
-  return 30 * 1000;
+  // Các GET khác -> cache 20 giây
+  return 20 * 1000;
 }
 
 function cloneData(data) {
@@ -122,6 +122,20 @@ export async function apiFetch(path, options = {}) {
     }
 
     if (!res.ok) {
+      // P-04: Nếu phiên đăng nhập hết hạn hoặc tài khoản bị khóa giữa chừng (401), tự xóa phiên & báo AuthContext
+      const cleanPath = String(path || '').split('?')[0];
+      if (
+        res.status === 401 &&
+        token &&
+        cleanPath !== '/auth/login' &&
+        cleanPath !== '/auth/change-password'
+      ) {
+        setStoredAuth(null, null);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('senviet:unauthorized'));
+        }
+      }
+
       const err = new Error(data.error || `Lỗi ${res.status}`);
       err.status = res.status;
       err.data = data;
@@ -129,7 +143,6 @@ export async function apiFetch(path, options = {}) {
     }
 
     if (method !== 'GET') {
-      // Mọi thao tác ghi (POST/PUT/PATCH/DELETE) -> tự động làm mới cache
       clearApiCache();
     } else if (ttlMs > 0) {
       if (responseCache.size >= MAX_CACHE_ENTRIES) {

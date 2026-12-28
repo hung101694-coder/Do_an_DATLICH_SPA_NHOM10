@@ -42,7 +42,8 @@ router.put('/me', authenticate, (req, res) => {
   );
 
   const profile = db.prepare('SELECT * FROM customer_profiles WHERE user_id = ?').get(req.user.id);
-  logAudit({ actor: req.user, action: 'UPDATE_HEALTH_PROFILE', entityType: 'CUSTOMER_PROFILE', entityId: req.user.id, detail: { skin_type, is_pregnant: Boolean(is_pregnant) } });
+  // S-04: Không ghi dữ liệu sức khỏe nhạy cảm (skin_type, is_pregnant) vào audit_logs hiển thị cho Admin
+  logAudit({ actor: req.user, action: 'UPDATE_HEALTH_PROFILE', entityType: 'CUSTOMER_PROFILE', entityId: req.user.id, detail: { consentGiven: true } });
   res.json({ profile });
 });
 
