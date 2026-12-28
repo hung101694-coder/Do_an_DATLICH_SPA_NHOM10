@@ -60,6 +60,7 @@ jobs:
 
           sshpass -e ssh -p "$VPS_PORT" -o StrictHostKeyChecking=no "$VPS_USER@$VPS_HOST" << 'EOF'
             set -e
+            export TZ="${TZ:-Asia/Ho_Chi_Minh}"
             export PATH="/home/doantichhop/senviet-spa/node/bin:$PATH"
             cd /home/doantichhop/senviet-spa
 

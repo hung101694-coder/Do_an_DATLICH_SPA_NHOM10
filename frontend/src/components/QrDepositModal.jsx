@@ -18,8 +18,15 @@ export default function QrDepositModal({ appointment, qrData, onClose, onReporte
   }, [qrData?.vietQrUrl, qrData?.localQrDataUrl]);
 
   useEffect(() => {
-    if (isReported || !appointment?.hold_expires_at) return;
-    const target = new Date(appointment.hold_expires_at.replace(' ', 'T')).getTime();
+    if (isReported) return;
+    let target = null;
+    if (typeof qrData?.holdRemainingSeconds === 'number' && Number.isFinite(qrData.holdRemainingSeconds)) {
+      target = Date.now() + Math.max(0, qrData.holdRemainingSeconds) * 1000;
+    } else if (appointment?.hold_expires_at) {
+      target = new Date(appointment.hold_expires_at.replace(' ', 'T')).getTime();
+    }
+    if (!target || Number.isNaN(target)) return;
+
     const tick = () => {
       const diff = Math.max(0, Math.floor((target - Date.now()) / 1000));
       setSecondsLeft(diff);
@@ -27,7 +34,7 @@ export default function QrDepositModal({ appointment, qrData, onClose, onReporte
     tick();
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
-  }, [appointment?.hold_expires_at, isReported]);
+  }, [appointment?.hold_expires_at, qrData?.holdRemainingSeconds, isReported]);
 
   if (!appointment || !qrData) return null;
 

@@ -228,7 +228,7 @@ export function getAvailableSlots({ serviceId, date, technicianId = null, ignore
   };
 }
 
-export async function buildPaymentQrData({ bookingCode, amount }) {
+export async function buildPaymentQrData({ bookingCode, amount, holdExpiresAt = null }) {
   const settings = getAllSettings();
   const bankId = settings.vietqr_bank_id || 'MB';
   const accountNo = settings.vietqr_account_no || '0987654321';
@@ -244,6 +244,14 @@ export async function buildPaymentQrData({ bookingCode, amount }) {
     color: { dark: '#1B4332', light: '#FAF6F0' }
   });
 
+  let holdRemainingSeconds = null;
+  if (holdExpiresAt) {
+    const expiresMs = new Date(String(holdExpiresAt).replace(' ', 'T')).getTime();
+    if (!Number.isNaN(expiresMs)) {
+      holdRemainingSeconds = Math.max(0, Math.floor((expiresMs - Date.now()) / 1000));
+    }
+  }
+
   return {
     bankId,
     accountNo,
@@ -251,7 +259,8 @@ export async function buildPaymentQrData({ bookingCode, amount }) {
     amount,
     transferContent: info,
     vietQrUrl,
-    localQrDataUrl
+    localQrDataUrl,
+    holdRemainingSeconds
   };
 }
 
@@ -710,7 +719,8 @@ export async function createAppointmentHold(payload, actor) {
   if (created.deposit_required > 0) {
     qrData = await buildPaymentQrData({
       bookingCode: created.booking_code,
-      amount: created.deposit_required
+      amount: created.deposit_required,
+      holdExpiresAt: created.hold_expires_at
     });
   }
 

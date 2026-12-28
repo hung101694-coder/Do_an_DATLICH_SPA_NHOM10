@@ -221,7 +221,11 @@ router.get(
     const complaint = db.prepare('SELECT id, ticket_code, status FROM complaints WHERE appointment_id = ?').get(appt.id);
     const qrData =
       appt.deposit_required > 0 && appt.status === 'HOLD'
-        ? await buildPaymentQrData({ bookingCode: appt.booking_code, amount: appt.deposit_required })
+        ? await buildPaymentQrData({
+            bookingCode: appt.booking_code,
+            amount: appt.deposit_required,
+            holdExpiresAt: appt.hold_expires_at
+          })
         : null;
 
     const refundPreview = ['HOLD', 'CONFIRMED', 'CHECKED_IN'].includes(appt.status)
