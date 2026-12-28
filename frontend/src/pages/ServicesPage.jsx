@@ -85,7 +85,7 @@ export default function ServicesPage() {
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10">
       <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
         <div>
-          <h1 className="text-3xl font-bold text-[#1B4332]">Danh mục Dịch vụ & Gói liệu trình</h1>
+          <h1 className="text-3xl font-bold text-[#1B4332]">Danh mục Dịch vụ</h1>
           <p className="text-sm text-[#4F5952] mt-1">
             Công khai giá, thời lượng, mức cọc ({policy.deposit_percent}% cho dịch vụ từ {formatVnd(policy.deposit_threshold)}) và chống chỉ định an toàn.
           </p>
@@ -100,15 +100,7 @@ export default function ServicesPage() {
           >
             Dịch vụ lẻ ({services.length})
           </button>
-          <button
-            onClick={() => setTab('packages')}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition inline-flex items-center gap-1.5 ${
-              tab === 'packages' ? 'bg-[#1B4332] text-[#FAF6F0]' : 'text-[#1B4332]'
-            }`}
-          >
-            <Package className="w-4 h-4" />
-            Gói liệu trình ({packages.length})
-          </button>
+          {/* Ẩn tab Gói liệu trình theo phạm vi nhóm */}
         </div>
       </div>
 

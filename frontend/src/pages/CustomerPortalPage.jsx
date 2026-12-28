@@ -262,7 +262,7 @@ export default function CustomerPortalPage() {
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold text-[#1B4332]">Không gian Khách hàng</h1>
           <p className="text-xs sm:text-sm text-[#4F5952]">
-            Theo dõi lịch hẹn, cọc QR, gói liệu trình, hồ sơ sức khỏe và đánh giá dịch vụ.
+            Theo dõi lịch hẹn, cọc QR, hồ sơ sức khỏe và đánh giá dịch vụ.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -279,11 +279,10 @@ export default function CustomerPortalPage() {
         </div>
       </div>
 
-      {/* Tabs — B-04: Mở lại đầy đủ tab Gói liệu trình */}
+      {/* Tabs — Ẩn tab Gói liệu trình theo phạm vi nhóm */}
       <div className="flex flex-wrap gap-2 mb-6 border-b border-[#E6DCCD] pb-3">
         {[
           { key: 'appointments', label: `Lịch hẹn của tôi (${appointments.length})` },
-          { key: 'packages', label: `Gói liệu trình (${enrollments.length})` },
           { key: 'complaints', label: `Khiếu nại / Bảo hành (${complaints.length})` },
           { key: 'profile', label: 'Hồ sơ sức khỏe' }
         ].map((t) => (
