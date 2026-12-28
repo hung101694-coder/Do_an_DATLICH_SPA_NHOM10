@@ -33,6 +33,20 @@ function contraLabel(code) {
   return labelFor(CONTRAINDICATIONS, code);
 }
 
+const WEEKDAY_SHORT = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+
+function formatQuickDayLabel(dateStr, idx) {
+  if (idx === 0) return 'Hôm nay';
+  if (idx === 1) return 'Ngày mai';
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return WEEKDAY_SHORT[new Date(y, m - 1, d).getDay()];
+}
+
+function formatDayMonth(dateStr) {
+  const [, m, d] = dateStr.split('-');
+  return `${d}/${m}`;
+}
+
 export default function BookingPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -62,6 +76,8 @@ export default function BookingPage() {
   const [slotsData, setSlotsData] = useState(null);
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [selectedSlot, setSelectedSlot] = useState(null);
+  const [weekSummary, setWeekSummary] = useState([]);
+  const [loadingSummary, setLoadingSummary] = useState(false);
 
   const [paymentChoice, setPaymentChoice] = useState('DEFAULT');
   const [skinType, setSkinType] = useState('normal');
@@ -137,13 +153,29 @@ export default function BookingPage() {
   }, [user]);
 
   useEffect(() => {
+    if (!serviceId) return;
+    setLoadingSummary(true);
+    const qs = new URLSearchParams({ serviceId, days: '7' });
+    if (technicianId) qs.set('technicianId', technicianId);
+    apiFetch(`/appointments/availability-summary?${qs.toString()}`)
+      .then((d) => setWeekSummary(d.days || []))
+      .catch(() => setWeekSummary([]))
+      .finally(() => setLoadingSummary(false));
+  }, [serviceId, technicianId]);
+
+  useEffect(() => {
     if (!serviceId || !date) return;
     setLoadingSlots(true);
-    setSelectedSlot(null);
     const qs = new URLSearchParams({ serviceId, date });
     if (technicianId) qs.set('technicianId', technicianId);
     apiFetch(`/appointments/slots?${qs.toString()}`)
-      .then((d) => setSlotsData(d))
+      .then((d) => {
+        setSlotsData(d);
+        setSelectedSlot((prev) => {
+          if (!prev) return null;
+          return (d.slots || []).find((s) => s.startMinute === prev.startMinute) || null;
+        });
+      })
       .catch((err) => showToast(err.message, 'error'))
       .finally(() => setLoadingSlots(false));
   }, [serviceId, date, technicianId, showToast]);
@@ -331,37 +363,136 @@ export default function BookingPage() {
               </div>
             </div>
 
+            {/* Dải xem nhanh lịch trống 7 ngày tới */}
+            <div>
+              <div className="text-xs font-semibold text-[#4F5952] mb-2">
+                Xem nhanh lịch còn trống 7 ngày tới:
+              </div>
+              {loadingSummary ? (
+                <div className="grid grid-cols-3 sm:grid-cols-7 gap-2">
+                  {Array.from({ length: 7 }).map((_, i) => (
+                    <div key={i} className="h-16 rounded-xl bg-[#F3ECE1] animate-pulse" />
+                  ))}
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 sm:grid-cols-7 gap-2">
+                  {weekSummary.map((day, idx) => {
+                    const isActive = date === day.date;
+                    const isFull = day.availableCount === 0;
+                    return (
+                      <button
+                        key={day.date}
+                        type="button"
+                        onClick={() => setDate(day.date)}
+                        className={`p-2 rounded-xl border text-center transition ${
+                          isActive
+                            ? 'bg-[#1B4332] text-[#FAF6F0] border-[#1B4332] shadow-sm'
+                            : isFull
+                              ? 'bg-stone-100 text-stone-400 border-stone-200 hover:border-stone-300'
+                              : 'bg-[#FAF6F0] text-[#1F2421] border-[#E6DCCD] hover:border-[#C59B5F]'
+                        }`}
+                      >
+                        <div className={`text-[11px] font-semibold ${isActive ? 'text-[#E6DCCD]' : 'text-[#4F5952]'}`}>
+                          {formatQuickDayLabel(day.date, idx)}
+                        </div>
+                        <div className="text-xs font-bold mt-0.5">{formatDayMonth(day.date)}</div>
+                        <div
+                          className={`text-[10px] font-semibold mt-1 px-1.5 py-0.5 rounded-full ${
+                            isActive
+                              ? isFull
+                                ? 'bg-rose-500/30 text-rose-100'
+                                : 'bg-[#40916C] text-white'
+                              : isFull
+                                ? 'bg-rose-100 text-rose-700'
+                                : 'bg-[#E6F0EA] text-[#1B4332]'
+                          }`}
+                        >
+                          {isFull ? 'Hết chỗ' : `Còn ${day.availableCount}`}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Chú thích & tổng quan trong ngày */}
+            {slotsData && !loadingSlots && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1 border-t border-stone-100">
+                <span className="text-[#1B4332] font-medium">
+                  Ngày <strong>{formatDayMonth(date)}</strong>:{' '}
+                  <strong className={slotsData.slots.length > 0 ? 'text-emerald-700' : 'text-rose-700'}>
+                    còn {slotsData.slots.length}
+                  </strong>
+                  {' / '}
+                  {(slotsData.allSlots || slotsData.slots).length} khung giờ trống
+                </span>
+                <div className="flex items-center gap-3 text-[11px] text-[#4F5952]">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-[#FAF6F0] border border-[#2D6A4F]" /> Còn trống
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-[#1B4332]" /> Đang chọn
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-stone-200 border border-stone-300" /> Đã kín lịch
+                  </span>
+                </div>
+              </div>
+            )}
+
             {loadingSlots ? (
               <div className="py-8 text-center text-sm text-[#4F5952]">Đang kiểm tra lịch trống KTV & phòng...</div>
-            ) : !slotsData || slotsData.slots.length === 0 ? (
+            ) : !slotsData || (slotsData.allSlots || slotsData.slots).length === 0 ? (
               <div className="py-8 text-center text-sm text-rose-700 bg-rose-50 rounded-xl border border-rose-200">
-                Không còn khung giờ trống hợp lệ trong ngày {date}. Vui lòng chọn ngày hoặc KTV khác.
+                Không còn khung giờ mở đặt trong ngày {formatDayMonth(date)}. Vui lòng chọn ngày khác ở dải 7 ngày phía trên.
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                {slotsData.slots.map((slot) => {
-                  const isSelected = selectedSlot?.startMinute === slot.startMinute;
-                  return (
-                    <button
-                      key={slot.startMinute}
-                      type="button"
-                      onClick={() => setSelectedSlot(slot)}
-                      className={`p-3 rounded-xl border text-left transition ${
-                        isSelected
-                          ? 'bg-[#1B4332] text-[#FAF6F0] border-[#1B4332] shadow-md'
-                          : 'bg-[#FAF6F0] border-[#E6DCCD] hover:border-[#C59B5F]'
-                      }`}
-                    >
-                      <div className="font-bold text-sm flex items-center gap-1">
-                        <Clock className="w-3.5 h-3.5" /> {slot.startTime}
-                      </div>
-                      <div className={`text-[11px] mt-0.5 ${isSelected ? 'text-[#E6DCCD]' : 'text-[#4F5952]'}`}>
-                        {slot.availableTechnicians.length} KTV • {slot.availableRoomCount} phòng
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+              <>
+                {slotsData.slots.length === 0 && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                    Tất cả khung giờ ngày <strong>{formatDayMonth(date)}</strong> đều đã kín lịch. Bạn hãy chọn ngày khác còn chỗ ở phía trên hoặc đổi KTV sang "Tự động chọn".
+                  </div>
+                )}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {(slotsData.allSlots || slotsData.slots).map((slot) => {
+                    const isAvailable = slot.available !== false;
+                    const isSelected = isAvailable && selectedSlot?.startMinute === slot.startMinute;
+                    return (
+                      <button
+                        key={slot.startMinute}
+                        type="button"
+                        disabled={!isAvailable}
+                        onClick={() => isAvailable && setSelectedSlot(slot)}
+                        className={`p-3 rounded-xl border text-left transition ${
+                          !isAvailable
+                            ? 'bg-stone-100 text-stone-400 border-stone-200 cursor-not-allowed'
+                            : isSelected
+                              ? 'bg-[#1B4332] text-[#FAF6F0] border-[#1B4332] shadow-md'
+                              : 'bg-[#FAF6F0] border-[#E6DCCD] hover:border-[#C59B5F]'
+                        }`}
+                      >
+                        <div className={`font-bold text-sm flex items-center gap-1 ${!isAvailable ? 'line-through' : ''}`}>
+                          <Clock className="w-3.5 h-3.5" /> {slot.startTime}
+                        </div>
+                        <div
+                          className={`text-[11px] mt-0.5 ${
+                            !isAvailable
+                              ? 'text-rose-600 font-medium'
+                              : isSelected
+                                ? 'text-[#E6DCCD]'
+                                : 'text-[#4F5952]'
+                          }`}
+                        >
+                          {isAvailable
+                            ? `${slot.availableTechnicians.length} KTV • ${slot.availableRoomCount} phòng`
+                            : slot.unavailableReason || 'Đã kín lịch'}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
             )}
           </div>
 

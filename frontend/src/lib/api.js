@@ -18,6 +18,7 @@ function getCacheTtlMs(path) {
   // Không bao giờ cache dữ liệu thời gian thực hoặc nhạy cảm (hồ sơ sức khỏe, slot trống, thông báo, auth, audit)
   if (
     cleanPath.startsWith('/appointments/slots') ||
+    cleanPath.startsWith('/appointments/availability-summary') ||
     cleanPath.startsWith('/notifications') ||
     cleanPath.startsWith('/profiles/customer') ||
     cleanPath.startsWith('/admin/audit-logs') ||

@@ -7,6 +7,7 @@ import {
   buildPaymentQrData,
   createAppointmentHold,
   expireOverdueHolds,
+  getAvailabilitySummary,
   getAvailableSlots
 } from '../services/schedulingService.js';
 import {
@@ -104,6 +105,23 @@ router.get('/slots', (req, res, next) => {
       date,
       technicianId: technicianId || null,
       ignorePast: ignorePast === 'true'
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/availability-summary', (req, res, next) => {
+  try {
+    const { serviceId, days = 7, technicianId } = req.query;
+    if (!serviceId) {
+      return res.status(400).json({ error: 'Thiếu tham số serviceId' });
+    }
+    const result = getAvailabilitySummary({
+      serviceId,
+      days,
+      technicianId: technicianId || null
     });
     res.json(result);
   } catch (err) {

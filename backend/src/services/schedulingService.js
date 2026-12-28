@@ -93,9 +93,11 @@ function getDayOfWeek(dateStr) {
  * FR-03 & BR-04: Compute available start slots where BOTH a skilled KTV and suitable Room
  * are free for (duration_minutes + cleanup_minutes) inside the KTV's working shift.
  */
-export function getAvailableSlots({ serviceId, date, technicianId = null, ignorePast = false }) {
-  expireOverdueHolds();
-  syncPackageStatuses();
+export function getAvailableSlots({ serviceId, date, technicianId = null, ignorePast = false, skipHousekeeping = false }) {
+  if (!skipHousekeeping) {
+    expireOverdueHolds();
+    syncPackageStatuses();
+  }
 
   const service = db.prepare('SELECT * FROM services WHERE id = ? AND is_active = 1').get(Number(serviceId));
   if (!service) {
@@ -141,7 +143,7 @@ export function getAvailableSlots({ serviceId, date, technicianId = null, ignore
     .all();
 
   if (techs.length === 0 || rooms.length === 0) {
-    return { service, date, cleanupMinutes, blockDuration, slots: [] };
+    return { service, date, cleanupMinutes, blockDuration, slots: [], allSlots: [] };
   }
 
   const placeholders = BLOCKING_STATUSES.map(() => '?').join(',');
@@ -153,22 +155,15 @@ export function getAvailableSlots({ serviceId, date, technicianId = null, ignore
     )
     .all(date, ...BLOCKING_STATUSES);
 
-  let minStartBound = 0;
-  let maxEndBound = 24 * 60;
-  for (const t of techs) {
-    const s = timeToMinutes(t.start_time);
-    const e = timeToMinutes(t.end_time);
-    if (minStartBound === 0 || s < minStartBound) minStartBound = s;
-    if (e > maxEndBound || maxEndBound === 24 * 60) maxEndBound = e;
-  }
-  minStartBound = Math.min(...techs.map((t) => timeToMinutes(t.start_time)));
-  maxEndBound = Math.max(...techs.map((t) => timeToMinutes(t.end_time)));
+  const minStartBound = Math.min(...techs.map((t) => timeToMinutes(t.start_time)));
+  const maxEndBound = Math.max(...techs.map((t) => timeToMinutes(t.end_time)));
 
   const todayStr = getTodayDateStr();
   const now = new Date();
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
 
   const slots = [];
+  const allSlots = [];
   for (let start = minStartBound; start + blockDuration <= maxEndBound; start += stepMinutes) {
     if (!ignorePast && date < todayStr) continue;
     if (!ignorePast && date === todayStr && start <= nowMinutes + 15) continue;
@@ -186,8 +181,6 @@ export function getAvailableSlots({ serviceId, date, technicianId = null, ignore
       );
     });
 
-    if (freeTechs.length === 0) continue;
-
     // Find rooms free across [start, blockedEnd)
     const freeRooms = rooms.filter(
       (r) =>
@@ -196,21 +189,35 @@ export function getAvailableSlots({ serviceId, date, technicianId = null, ignore
         )
     );
 
-    if (freeRooms.length === 0) continue;
+    const available = freeTechs.length > 0 && freeRooms.length > 0;
+    const unavailableReason = available
+      ? null
+      : freeTechs.length === 0 && freeRooms.length === 0
+        ? 'Đã kín lịch'
+        : freeTechs.length === 0
+          ? 'Hết KTV trống'
+          : 'Hết phòng trống';
 
-    slots.push({
+    const slotObj = {
       startMinute: start,
       endMinute: end,
       blockedEndMinute: blockedEnd,
       startTime: minutesToTime(start),
       endTime: minutesToTime(end),
+      available,
+      unavailableReason,
       availableTechnicians: freeTechs.map((t) => ({
         id: t.id,
         full_name: t.full_name,
         specialty: t.specialty
       })),
       availableRoomCount: freeRooms.length
-    });
+    };
+
+    allSlots.push(slotObj);
+    if (available) {
+      slots.push(slotObj);
+    }
   }
 
   return {
@@ -224,7 +231,42 @@ export function getAvailableSlots({ serviceId, date, technicianId = null, ignore
     date,
     cleanupMinutes,
     blockDuration,
-    slots
+    slots,
+    allSlots
+  };
+}
+
+export function getAvailabilitySummary({ serviceId, days = 7, technicianId = null }) {
+  expireOverdueHolds();
+  syncPackageStatuses();
+
+  const totalDays = Math.min(14, Math.max(1, Number(days) || 7));
+  const summary = [];
+  const base = new Date();
+  base.setHours(0, 0, 0, 0);
+
+  for (let i = 0; i < totalDays; i++) {
+    const d = new Date(base);
+    d.setDate(base.getDate() + i);
+    const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const res = getAvailableSlots({
+      serviceId,
+      date: dateStr,
+      technicianId,
+      skipHousekeeping: true
+    });
+    summary.push({
+      date: dateStr,
+      availableCount: res.slots.length,
+      totalSlots: res.allSlots.length,
+      earliestStartTime: res.slots[0]?.startTime || null
+    });
+  }
+
+  return {
+    serviceId: Number(serviceId),
+    technicianId: technicianId ? Number(technicianId) : null,
+    days: summary
   };
 }
 
